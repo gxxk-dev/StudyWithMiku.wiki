@@ -106,5 +106,5 @@ bun run test:all
 swm_dev.help()
 
 // 查看特定模块的 API
-swm_dev.help.('player')
+swm_dev.help('player')
 ```
