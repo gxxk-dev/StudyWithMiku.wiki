@@ -10,41 +10,31 @@
 
 ### 架构图
 
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                           Vue Components                                 │
-│              (App.vue, SpotifyPlayer.vue, etc.)                         │
-└───────────────────────────────────┬─────────────────────────────────────┘
-                                    │
-                                    ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│                        usePlayer Composable                              │
-│                      (状态管理 + 适配器切换)                              │
-│   ┌──────────────────────────────────────────────────────────────────┐  │
-│   │ playbackState, currentTrack, currentTime, volume, trackList ...  │  │
-│   └──────────────────────────────────────────────────────────────────┘  │
-└───────────────────────────────────┬─────────────────────────────────────┘
-                                    │
-                                    │ setAdapter(adapter)
-                                    ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│                        PlayerAdapter (抽象基类)                          │
-│  ┌──────────────────────────────────────────────────────────────────┐  │
-│  │  统一接口: play(), pause(), seek(), loadPlaylist(), ...          │  │
-│  │  事件系统: on(), emit(), off()                                    │  │
-│  │  能力查询: supportsSeek(), hasBuiltInUI(), ...                   │  │
-│  └──────────────────────────────────────────────────────────────────┘  │
-└──────────────────────┬────────────────────────────────┬─────────────────┘
-                       │                                │
-                       ▼                                ▼
-         ┌─────────────────────────┐      ┌─────────────────────────┐
-         │    APlayerAdapter       │      │    SpotifyAdapter       │
-         │   (网易云/QQ音乐)         │      │   (Spotify Embed)       │
-         │                         │      │                         │
-         │ - 完整播放控制          │      │ - iframe 模式            │
-         │ - 歌词支持              │      │ - 有限控制               │
-         │ - 进度控制              │      │ - 内部管理播放列表        │
-         └─────────────────────────┘      └─────────────────────────┘
+```mermaid
+flowchart TB
+    subgraph VueComponents["Vue Components"]
+        App["App.vue, SpotifyPlayer.vue, etc."]
+    end
+
+    subgraph usePlayerComposable["usePlayer Composable<br/>(状态管理 + 适配器切换)"]
+        States["playbackState, currentTrack,<br/>currentTime, volume, trackList ..."]
+    end
+
+    subgraph PlayerAdapterBase["PlayerAdapter (抽象基类)"]
+        Interface["统一接口: play(), pause(), seek(), loadPlaylist(), ..."]
+        Events["事件系统: on(), emit(), off()"]
+        Capabilities["能力查询: supportsSeek(), hasBuiltInUI(), ..."]
+    end
+
+    subgraph Adapters["具体适配器"]
+        APlayerAdapter["APlayerAdapter<br/>(网易云/QQ音乐)<br/>- 完整播放控制<br/>- 歌词支持<br/>- 进度控制"]
+        SpotifyAdapter["SpotifyAdapter<br/>(Spotify Embed)<br/>- iframe 模式<br/>- 有限控制<br/>- 内部管理播放列表"]
+    end
+
+    VueComponents --> usePlayerComposable
+    usePlayerComposable -->|"setAdapter(adapter)"| PlayerAdapterBase
+    PlayerAdapterBase --> APlayerAdapter
+    PlayerAdapterBase --> SpotifyAdapter
 ```
 
 ### 文件结构
@@ -871,29 +861,22 @@ Media Session API 允许系统媒体控制（锁屏、通知栏）与应用交�
 
 ### 双向绑定架构
 
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                           usePlayer                                      │
-│  (Vue Refs: currentTrack, playbackState, currentTime, duration, ...)    │
-└───────────────────────────────────┬─────────────────────────────────────┘
-                                    │
-            ┌───────────────────────┴───────────────────────┐
-            │                                               │
-            │ watch() - 播放器状态变化时更新                │
-            ▼                                               │
-┌───────────────────────────────┐                          │
-│      navigator.mediaSession   │                          │
-│  - metadata (曲目信息)         │                          │
-│  - playbackState (播放状态)    │                          │
-│  - positionState (播放进度)    │                          │
-└───────────────────────────────┘                          │
-            │                                               │
-            │ setActionHandler() - 系统控制时调用          │
-            └───────────────────────────────────────────────┘
-                                    │
-                                    ▼
-                              usePlayer 方法
-                     (play, pause, skipNext, skipPrevious, seek)
+```mermaid
+flowchart TB
+    subgraph usePlayerState["usePlayer"]
+        VueRefs["Vue Refs: currentTrack, playbackState,<br/>currentTime, duration, ..."]
+    end
+
+    subgraph MediaSessionAPI["navigator.mediaSession"]
+        Metadata["metadata (曲目信息)"]
+        PlaybackState["playbackState (播放状态)"]
+        PositionState["positionState (播放进度)"]
+    end
+
+    usePlayerMethods["usePlayer 方法<br/>(play, pause, skipNext, skipPrevious, seek)"]
+
+    VueRefs -->|"watch() - 播放器状态变化时更新"| MediaSessionAPI
+    MediaSessionAPI -->|"setActionHandler() - 系统控制时调用"| usePlayerMethods
 ```
 
 ### 实现代码
@@ -1120,11 +1103,3 @@ hasInternalPlaylist() {
   return false  // 如果播放列表由外部管理
 }
 ```
-
----
-
-## 相关文档
-
-- [[Architecture]] - 架构概览
-- [[Developer-Console#player]] - swm_dev.player API
-- [[Music-And-Playlist]] - 音乐和歌单管理

@@ -92,64 +92,68 @@ StudyWithMiku/
 
 ### 前端架构
 
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                              Vue Components                              │
-│   ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐               │
-│   │ Settings │  │ StatusPill│  │  Toast   │  │  Player  │   ...        │
-│   └────┬─────┘  └────┬─────┘  └────┬─────┘  └────┬─────┘               │
-└────────┼─────────────┼─────────────┼─────────────┼──────────────────────┘
-         │             │             │             │
-         ▼             ▼             ▼             ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│                           Composables Layer                              │
-│                                                                          │
-│   ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐        │
-│   │    useFocus     │  │    usePlayer    │  │   useMusic      │        │
-│   │    (Facade)     │  │  (State Mgmt)   │  │  (Cache Layer)  │        │
-│   └───────┬─────────┘  └───────┬─────────┘  └───────┬─────────┘        │
-│           │                    │                    │                   │
-│   ┌───────┴───────┐    ┌──────┴───────┐    ┌──────┴───────┐           │
-│   │ useSession    │    │ PlayerAdapter │    │    Meting    │           │
-│   │ useTimer      │    │ (Adapter)     │    │    Service   │           │
-│   │ useRecords    │    └───────────────┘    └──────────────┘           │
-│   │ useStats      │                                                     │
-│   └───────────────┘                                                     │
-└─────────────────────────────────────────────────────────────────────────┘
-         │                       │                    │
-         ▼                       ▼                    ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│                           Services Layer                                 │
-│                                                                          │
-│   ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐   │
-│   │localStorage │  │  IndexedDB  │  │    OPFS     │  │  Cache API  │   │
-│   │ (Settings)  │  │ (Handles)   │  │  (Audio)    │  │ (SW Cache)  │   │
-│   └─────────────┘  └─────────────┘  └─────────────┘  └─────────────┘   │
-└─────────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+    subgraph VueComponents["Vue Components"]
+        Settings["Settings"]
+        StatusPill["StatusPill"]
+        Toast["Toast"]
+        Player["Player"]
+        Others["..."]
+    end
+
+    subgraph ComposablesLayer["Composables Layer"]
+        useFocus["useFocus (Facade)"]
+        usePlayer["usePlayer (State Mgmt)"]
+        useMusic["useMusic (Cache Layer)"]
+
+        subgraph FocusSub["Focus 子模块"]
+            useSession["useSession"]
+            useTimer["useTimer"]
+            useRecords["useRecords"]
+            useStats["useStats"]
+        end
+
+        PlayerAdapter["PlayerAdapter (Adapter)"]
+        MetingService["Meting Service"]
+    end
+
+    subgraph ServicesLayer["Services Layer"]
+        localStorage["localStorage (Settings)"]
+        IndexedDB["IndexedDB (Handles)"]
+        OPFS["OPFS (Audio)"]
+        CacheAPI["Cache API (SW Cache)"]
+    end
+
+    VueComponents --> ComposablesLayer
+    useFocus --> FocusSub
+    usePlayer --> PlayerAdapter
+    useMusic --> MetingService
+    ComposablesLayer --> ServicesLayer
 ```
 
 ### 前后端数据流
 
-```
-┌──────────────────┐     WebSocket      ┌──────────────────────────────────┐
-│                  │◄──────────────────►│   Cloudflare Workers             │
-│   Browser        │                    │   ┌──────────────────────────┐   │
-│                  │     REST API       │   │      Hono.js Router      │   │
-│  ┌────────────┐  │◄──────────────────►│   └────────────┬─────────────┘   │
-│  │  Vue App   │  │                    │                │                 │
-│  └────────────┘  │                    │   ┌────────────▼─────────────┐   │
-│                  │                    │   │    Durable Objects       │   │
-│  ┌────────────┐  │                    │   │    (Online Counter)      │   │
-│  │  swm_dev   │  │                    │   └──────────────────────────┘   │
-│  └────────────┘  │                    │                                  │
-└──────────────────┘                    └──────────────────────────────────┘
-         │
-         │ Meting API
-         ▼
-┌──────────────────┐
-│  Third Party API │
-│  (网易云/QQ音乐)   │
-└──────────────────┘
+```mermaid
+flowchart LR
+    subgraph Browser["Browser"]
+        VueApp["Vue App"]
+        SwmDev["swm_dev"]
+    end
+
+    subgraph CFWorkers["Cloudflare Workers"]
+        HonoRouter["Hono.js Router"]
+        DurableObjects["Durable Objects (Online Counter)"]
+        HonoRouter --> DurableObjects
+    end
+
+    subgraph ThirdParty["Third Party API"]
+        MetingAPI["网易云/QQ音乐"]
+    end
+
+    Browser <-->|"WebSocket"| CFWorkers
+    Browser <-->|"REST API"| CFWorkers
+    Browser -->|"Meting API"| ThirdParty
 ```
 
 ---
@@ -204,8 +208,6 @@ export class SpotifyAdapter extends PlayerAdapter {
 - 新增播放器只需实现 `PlayerAdapter` 接口
 - 便于测试和 mock
 
-**详细说明**：[[Player-System#适配器模式架构]]
-
 ---
 
 ### 2. 外观模式（Facade Pattern）
@@ -257,8 +259,6 @@ export const useFocus = () => {
 - 隐藏内部实现复杂性
 - 便于后续重构内部模块
 
-**详细说明**：[[Focus-System#架构概述]]
-
 ---
 
 ### 3. 状态机模式（State Machine Pattern）
@@ -269,31 +269,23 @@ export const useFocus = () => {
 
 **解决方案**：使用状态机管理状态转换，确保状态变更的合法性。
 
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE
+    IDLE --> RUNNING : start()
+    RUNNING --> PAUSED : pause()
+    RUNNING --> IDLE : cancel()
+    PAUSED --> RUNNING : resume()
+    PAUSED --> IDLE : cancel()
+    RUNNING --> IDLE : 完成时自动回到 IDLE 并切换模式
 ```
-状态转换图：
 
-                    start()
-     ┌─────────────────────────────────┐
-     │                                 ▼
-  ┌──┴───┐                        ┌─────────┐
-  │ IDLE │                        │ RUNNING │
-  └──────┘                        └────┬────┘
-     ▲                                 │
-     │         cancel()                │ pause()
-     │◄────────────────────────────────┤
-     │                                 ▼
-     │    resume()                ┌─────────┐
-     │◄───────────────────────────│ PAUSED  │
-     │         cancel()           └─────────┘
-     │◄────────────────────────────────┘
-
-模式转换：
-
-  FOCUS ──完成──► SHORT_BREAK ──完成──► FOCUS
-    │                                     │
-    │ (每4次专注后)                        │
-    ▼                                     │
-  LONG_BREAK ─────────完成────────────────┘
+```mermaid
+flowchart LR
+    FOCUS1["FOCUS"] -->|"完成"| SHORT_BREAK
+    SHORT_BREAK -->|"完成"| FOCUS2["FOCUS"]
+    FOCUS1 -->|"每4次专注后"| LONG_BREAK
+    LONG_BREAK -->|"完成"| FOCUS2
 ```
 
 ```javascript
@@ -330,8 +322,6 @@ const pause = () => {
 - 状态转换规则清晰明确
 - 防止非法状态转换
 - 便于添加新状态或修改转换规则
-
-**详细说明**：[[Focus-System#状态机管理]]
 
 ---
 
@@ -380,8 +370,6 @@ export const useSession = () => {
 - 零依赖，无需额外状态管理库
 - 代码简洁，易于理解
 - 与 Vue 响应式系统无缝集成
-
-**详细说明**：[[Data-Flow-And-State#模块级单例模式]]
 
 ---
 
@@ -448,57 +436,17 @@ export function setupMediaSession(player) {
 ```
 
 **双向绑定流程**：
-```
-┌─────────────┐   watch()    ┌─────────────────┐
-│  usePlayer  │─────────────►│  Media Session  │
-│  (Vue Refs) │              │  (System API)   │
-└─────────────┘◄─────────────└─────────────────┘
-               setActionHandler()
+
+```mermaid
+flowchart LR
+    usePlayer["usePlayer (Vue Refs)"]
+    MediaSession["Media Session (System API)"]
+
+    usePlayer -->|"watch()"| MediaSession
+    MediaSession -->|"setActionHandler()"| usePlayer
 ```
 
 **优势**：
 - 松耦合，播放器不依赖 Media Session
 - 基于 Vue 响应式，自动追踪依赖
 - 便于清理和资源释放
-
-**详细说明**：[[Player-System#media-session-桥接]]
-
----
-
-## 技术决策说明
-
-### 为什么选择 Vue 3 Composition API？
-
-1. **更好的逻辑复用**：Composables 比 Mixins 更清晰
-2. **类型友好**：更好的 TypeScript/JSDoc 支持
-3. **响应式系统**：`ref`/`reactive`/`watch` 足够强大
-4. **按需引入**：Tree-shaking 友好
-
-### 为什么不用 TypeScript？
-
-1. **JSDoc 足够**：项目规模适中，JSDoc 提供足够的类型提示
-2. **降低门槛**：纯 JavaScript 更易于贡献
-3. **编译速度**：无需 TypeScript 编译步骤
-
-### 为什么选择 Cloudflare Workers？
-
-1. **边缘计算**：全球节点，低延迟
-2. **免费额度**：对于轻量级应用足够
-3. **Durable Objects**：有状态服务（在线计数）
-4. **一键部署**：集成 Wrangler CLI
-
-### 为什么使用模块级单例而非 Pinia？
-
-1. **简单性**：无需额外依赖
-2. **足够用**：项目状态管理需求简单
-3. **灵活性**：可以按需添加 Pinia
-
----
-
-## 相关文档
-
-- [[Developer-Console]] - swm_dev 开发者控制台
-- [[Focus-System]] - 番茄钟系统内部实现
-- [[Player-System]] - 播放器系统内部实现
-- [[Music-And-Playlist]] - 音乐和歌单管理
-- [[Data-Flow-And-State]] - 数据流与状态管理

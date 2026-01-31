@@ -8,19 +8,21 @@
 
 番茄钟系统采用**外观模式 (Facade Pattern)**，通过 `useFocus.js` 统一入口整合 4 个内部模块：
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    useFocus.js (Facade)                     │
-│                       统一对外 API                           │
-└───────┬─────────────┬─────────────┬─────────────┬───────────┘
-        │             │             │             │
-        ▼             ▼             ▼             ▼
-┌───────────┐ ┌───────────┐ ┌───────────┐ ┌───────────┐
-│useSession │ │ useTimer  │ │useRecords │ │ useStats  │
-│  状态机   │ │  计时器   │ │ 记录管理   │ │ 统计计算  │
-└───────────┘ └───────────┘ └───────────┘ └───────────┘
-      │
-      └─► 使用 useTimer 进行计时
+```mermaid
+flowchart TB
+    useFocus["useFocus.js (Facade)<br/>统一对外 API"]
+
+    useSession["useSession<br/>状态机"]
+    useTimer["useTimer<br/>计时器"]
+    useRecords["useRecords<br/>记录管理"]
+    useStats["useStats<br/>统计计算"]
+
+    useFocus --> useSession
+    useFocus --> useTimer
+    useFocus --> useRecords
+    useFocus --> useStats
+
+    useSession -->|"使用 useTimer 进行计时"| useTimer
 ```
 
 ### 模块职责
@@ -218,34 +220,22 @@ export const createTimer = (options = {}) => {
 
 ### 暂停/恢复机制图解
 
-```
-                    start()
-时间线:  ──────────────┬────────────────────────────────────────
-                      │
-                      │ startTimestamp = T0
-                      │ pausedElapsed = 0
-                      ▼
-         ┌────────────────────────┐
-         │       运行中            │
-         │  elapsed = now - T0    │
-         └───────────┬────────────┘
-                     │ pause() at T1
-                     │
-                     │ pausedElapsed = T1 - T0 = 10秒
-                     ▼
-         ┌────────────────────────┐
-         │       已暂停            │
-         │  elapsed 保持不变       │
-         └───────────┬────────────┘
-                     │ resume() at T2
-                     │
-                     │ startTimestamp = T2 (重置)
-                     ▼
-         ┌────────────────────────┐
-         │       继续运行          │
-         │ elapsed = pausedElapsed + (now - T2)
-         │       = 10 + (now - T2)
-         └────────────────────────┘
+```mermaid
+sequenceDiagram
+    participant T as 时间线
+    participant S as 状态
+
+    Note over T,S: start()
+    T->>S: startTimestamp = T0<br/>pausedElapsed = 0
+    Note over S: 运行中<br/>elapsed = now - T0
+
+    Note over T,S: pause() at T1
+    T->>S: pausedElapsed = T1 - T0 = 10秒
+    Note over S: 已暂停<br/>elapsed 保持不变
+
+    Note over T,S: resume() at T2
+    T->>S: startTimestamp = T2 (重置)
+    Note over S: 继续运行<br/>elapsed = pausedElapsed + (now - T2)<br/>= 10 + (now - T2)
 ```
 
 ### 快照与恢复
@@ -307,51 +297,33 @@ const restoreFromSnapshot = (snapshot) => {
 
 ### 状态转换图
 
-```
-                         start()
-        ┌─────────────────────────────────────┐
-        │                                     │
-        │                                     ▼
-     ┌──┴───┐                            ┌─────────┐
-     │ IDLE │                            │ RUNNING │
-     └──────┘                            └────┬────┘
-        ▲                                     │
-        │           cancel()                  │ pause()
-        │◄────────────────────────────────────┤
-        │                                     │
-        │                                     ▼
-        │        resume()                ┌─────────┐
-        │◄───────────────────────────────│ PAUSED  │
-        │          cancel()              └─────────┘
-        │◄───────────────────────────────────┘
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE
+    IDLE --> RUNNING : start()
+    RUNNING --> PAUSED : pause()
+    RUNNING --> IDLE : cancel()
+    PAUSED --> RUNNING : resume()
+    PAUSED --> IDLE : cancel()
 
-完成时自动回到 IDLE 并切换模式
+    note right of IDLE : 完成时自动回到 IDLE 并切换模式
 ```
 
 ### 模式转换规则
 
-```
-    ┌──────────┐
-    │  FOCUS   │
-    └────┬─────┘
-         │ 完成
-         ▼
-    ┌──────────────────────────────────────────┐
-    │ sessionCount % longBreakInterval == 0 ? │
-    └────────────────┬─────────────────────────┘
-                     │
-         ┌───────────┴───────────┐
-         │ 是                    │ 否
-         ▼                       ▼
-    ┌──────────┐           ┌─────────────┐
-    │LONG_BREAK│           │SHORT_BREAK  │
-    └────┬─────┘           └──────┬──────┘
-         │ 完成                   │ 完成
-         └───────────┬────────────┘
-                     ▼
-               ┌──────────┐
-               │  FOCUS   │
-               └──────────┘
+```mermaid
+flowchart TB
+    FOCUS["FOCUS"]
+    Decision{"sessionCount %<br/>longBreakInterval == 0 ?"}
+    LONG_BREAK["LONG_BREAK"]
+    SHORT_BREAK["SHORT_BREAK"]
+    FOCUS2["FOCUS"]
+
+    FOCUS -->|"完成"| Decision
+    Decision -->|"是"| LONG_BREAK
+    Decision -->|"否"| SHORT_BREAK
+    LONG_BREAK -->|"完成"| FOCUS2
+    SHORT_BREAK -->|"完成"| FOCUS2
 ```
 
 ### 核心实现
@@ -519,44 +491,35 @@ const resumeInterruptedSession = (interruptedState) => {
 
 ### 中断恢复流程图
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                      页面加载                               │
-└─────────────────────────────────────────────────────────────┘
-                          │
-                          ▼
-┌─────────────────────────────────────────────────────────────┐
-│              checkInterruptedSession()                       │
-│              检查 localStorage 中的保存状态                  │
-└─────────────────────────────────────────────────────────────┘
-                          │
-            ┌─────────────┴─────────────┐
-            │                           │
-            ▼                           ▼
-     有中断会话                    无中断会话
-            │                           │
-            ▼                           ▼
-┌─────────────────────┐         ┌─────────────────────┐
-│  显示恢复对话框      │         │   正常启动           │
-│  用户选择:          │         └─────────────────────┘
-│  - 继续             │
-│  - 放弃             │
-└─────────┬───────────┘
-          │
-     ┌────┴────┐
-     │         │
-     ▼         ▼
-  继续       放弃
-     │         │
-     ▼         ▼
-resumeInterrupted   discardInterrupted
-Session()           Session()
-     │                   │
-     ▼                   ▼
-恢复计时器状态      记录为 INTERRUPTED
-     │              清除保存状态
-     ▼
-继续运行/暂停
+```mermaid
+flowchart TB
+    Start["页面加载"]
+    Check["checkInterruptedSession()<br/>检查 localStorage 中的保存状态"]
+    HasInterrupt{"有中断会话?"}
+    NoInterrupt["无中断会话"]
+    NormalStart["正常启动"]
+
+    ShowDialog["显示恢复对话框<br/>用户选择: 继续 / 放弃"]
+    UserChoice{"用户选择"}
+
+    Resume["resumeInterruptedSession()"]
+    Discard["discardInterruptedSession()"]
+
+    RestoreTimer["恢复计时器状态"]
+    RecordInterrupted["记录为 INTERRUPTED<br/>清除保存状态"]
+    ContinueRun["继续运行/暂停"]
+
+    Start --> Check
+    Check --> HasInterrupt
+    HasInterrupt -->|"否"| NoInterrupt
+    NoInterrupt --> NormalStart
+    HasInterrupt -->|"是"| ShowDialog
+    ShowDialog --> UserChoice
+    UserChoice -->|"继续"| Resume
+    UserChoice -->|"放弃"| Discard
+    Resume --> RestoreTimer
+    RestoreTimer --> ContinueRun
+    Discard --> RecordInterrupted
 ```
 
 ---
@@ -1016,11 +979,3 @@ const heatmap = getHeatmapData({ days: 90 })
 // 导出数据
 exportData('json', { download: true, includeStats: true })
 ```
-
----
-
-## 相关文档
-
-- [[Architecture]] - 架构概览
-- [[Developer-Console#focus]] - swm_dev.focus API
-- [[Data-Flow-And-State]] - 数据流与状态管理

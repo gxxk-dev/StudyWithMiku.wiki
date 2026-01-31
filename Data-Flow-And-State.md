@@ -4,93 +4,76 @@
 
 ---
 
-## 目录
-
-- [整体数据流](#整体数据流)
-- [状态分层架构](#状态分层架构)
-- [模块级单例模式](#模块级单例模式)
-- [持久化策略](#持久化策略)
-- [常量配置系统](#常量配置系统)
-- [工具函数](#工具函数)
-- [最佳实践](#最佳实践)
-
----
-
 ## 整体数据流
 
 ### 数据流向图
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                              用户交互层                                       │
-│   点击按钮、输入设置、拖拽进度条、媒体控制键...                                   │
-└───────────────────────────────────┬─────────────────────────────────────────┘
-                                    │
-                                    ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                              Vue 组件层                                       │
-│                                                                              │
-│   ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐   │
-│   │  Settings    │  │  StatusPill  │  │  PlayerUI    │  │  FocusTimer  │   │
-│   │  Panels      │  │  Display     │  │  Controls    │  │  Display     │   │
-│   └──────┬───────┘  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘   │
-│          │ v-model          │ :prop           │ @events         │           │
-│          │ @update          │ computed        │                 │           │
-└──────────┼──────────────────┼─────────────────┼─────────────────┼───────────┘
-           │                  │                 │                 │
-           ▼                  ▼                 ▼                 ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                           Composables 层                                     │
-│                                                                              │
-│   ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐            │
-│   │   useFocus      │  │   usePlayer     │  │   useMusic      │            │
-│   │   (Facade)      │  │   (Adapter)     │  │   (Cache)       │            │
-│   └────────┬────────┘  └────────┬────────┘  └────────┬────────┘            │
-│            │                    │                    │                      │
-│   ┌────────┴────────┐          │                    │                      │
-│   │  useSession     │          │                    │                      │
-│   │  useTimer       │          │                    │                      │
-│   │  useRecords     │          │                    │                      │
-│   │  useStats       │          │                    │                      │
-│   └─────────────────┘          │                    │                      │
-│                                │                    │                      │
-│   ┌─────────────────┐  ┌──────┴────────┐  ┌───────┴───────┐               │
-│   │usePlaylistMgr   │  │PlayerAdapter  │  │   Meting      │               │
-│   │(CRUD)           │  │(Abstract)     │  │   Service     │               │
-│   └────────┬────────┘  └───────────────┘  └───────────────┘               │
-└────────────┼────────────────────────────────────────────────────────────────┘
-             │
-             ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                            Services 层                                       │
-│                                                                              │
-│   ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐            │
-│   │localAudioStorage│  │playlistImport   │  │  onlineServer   │            │
-│   │(OPFS/FileHandle)│  │Export           │  │  (WebSocket)    │            │
-│   └────────┬────────┘  └────────┬────────┘  └────────┬────────┘            │
-└────────────┼────────────────────┼────────────────────┼──────────────────────┘
-             │                    │                    │
-             ▼                    ▼                    ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                            存储层                                            │
-│                                                                              │
-│   ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐       │
-│   │localStorage │  │  IndexedDB  │  │    OPFS     │  │  Cache API  │       │
-│   │ (Settings)  │  │ (Handles)   │  │  (Audio)    │  │ (SW Cache)  │       │
-│   └─────────────┘  └─────────────┘  └─────────────┘  └─────────────┘       │
-│                                                                              │
-└─────────────────────────────────────────────────────────────────────────────┘
-             │
-             ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                           外部 API 层                                        │
-│                                                                              │
-│   ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐            │
-│   │   Meting API    │  │  Spotify Embed  │  │  CF Workers     │            │
-│   │ (网易云/QQ音乐)  │  │   Controller    │  │ (在线计数)       │            │
-│   └─────────────────┘  └─────────────────┘  └─────────────────┘            │
-│                                                                              │
-└─────────────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+    subgraph UserInteraction["用户交互层"]
+        UI["点击按钮、输入设置、拖拽进度条、媒体控制键..."]
+    end
+
+    subgraph VueComponents["Vue 组件层"]
+        Settings["Settings Panels"]
+        StatusPill["StatusPill Display"]
+        PlayerUI["PlayerUI Controls"]
+        FocusTimer["FocusTimer Display"]
+    end
+
+    subgraph Composables["Composables 层"]
+        useFocus["useFocus (Facade)"]
+        usePlayer["usePlayer (Adapter)"]
+        useMusic["useMusic (Cache)"]
+
+        subgraph FocusSubModules["Focus 子模块"]
+            useSession["useSession"]
+            useTimer["useTimer"]
+            useRecords["useRecords"]
+            useStats["useStats"]
+        end
+
+        usePlaylistMgr["usePlaylistMgr (CRUD)"]
+        PlayerAdapter["PlayerAdapter (Abstract)"]
+        MetingService["Meting Service"]
+    end
+
+    subgraph Services["Services 层"]
+        localAudioStorage["localAudioStorage (OPFS/FileHandle)"]
+        playlistImportExport["playlistImportExport"]
+        onlineServer["onlineServer (WebSocket)"]
+    end
+
+    subgraph Storage["存储层"]
+        localStorage["localStorage (Settings)"]
+        IndexedDB["IndexedDB (Handles)"]
+        OPFS["OPFS (Audio)"]
+        CacheAPI["Cache API (SW Cache)"]
+    end
+
+    subgraph ExternalAPI["外部 API 层"]
+        MetingAPI["Meting API (网易云/QQ音乐)"]
+        SpotifyEmbed["Spotify Embed Controller"]
+        CFWorkers["CF Workers (在线计数)"]
+    end
+
+    UserInteraction --> VueComponents
+    Settings -->|"v-model @update"| useFocus
+    StatusPill -->|":prop computed"| useFocus
+    PlayerUI -->|"@events"| usePlayer
+    FocusTimer --> useFocus
+
+    useFocus --> FocusSubModules
+    usePlayer --> PlayerAdapter
+    useMusic --> MetingService
+
+    usePlaylistMgr --> localAudioStorage
+    localAudioStorage --> Storage
+    playlistImportExport --> Storage
+    onlineServer --> CFWorkers
+
+    MetingService --> MetingAPI
+    PlayerAdapter --> SpotifyEmbed
 ```
 
 ### 数据流类型
@@ -156,27 +139,35 @@ player.on('play', (data) => {
 
 项目采用三层状态架构，每层有明确的职责：
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    UI 状态（组件级）                             │
-│    - 模态框开关                                                  │
-│    - 表单输入值                                                  │
-│    - 动画状态                                                    │
-│    生命周期：组件挂载 ↔ 组件卸载                                  │
-├─────────────────────────────────────────────────────────────────┤
-│                  应用状态（模块级单例）                           │
-│    - 番茄钟状态 (state, mode, elapsed)                          │
-│    - 播放器状态 (isPlaying, currentTrack)                       │
-│    - 通知队列                                                    │
-│    生命周期：页面加载 ↔ 页面关闭                                  │
-├─────────────────────────────────────────────────────────────────┤
-│                  持久化状态（Storage）                           │
-│    - 用户设置                                                    │
-│    - 番茄钟记录                                                  │
-│    - 歌单数据                                                    │
-│    - 本地音频文件                                                │
-│    生命周期：永久（跨会话）                                       │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+    subgraph UIState["UI 状态（组件级）"]
+        direction LR
+        UI1["模态框开关"]
+        UI2["表单输入值"]
+        UI3["动画状态"]
+        UILife["生命周期：组件挂载 ↔ 组件卸载"]
+    end
+
+    subgraph AppState["应用状态（模块级单例）"]
+        direction LR
+        App1["番茄钟状态 (state, mode, elapsed)"]
+        App2["播放器状态 (isPlaying, currentTrack)"]
+        App3["通知队列"]
+        AppLife["生命周期：页面加载 ↔ 页面关闭"]
+    end
+
+    subgraph PersistState["持久化状态（Storage）"]
+        direction LR
+        Persist1["用户设置"]
+        Persist2["番茄钟记录"]
+        Persist3["歌单数据"]
+        Persist4["本地音频文件"]
+        PersistLife["生命周期：永久（跨会话）"]
+    end
+
+    UIState --> AppState
+    AppState --> PersistState
 ```
 
 ### UI 状态（组件级）
@@ -894,14 +885,3 @@ export const useXxx = () => {
   return { /* ... */ }
 }
 ```
-
----
-
-## 相关文档
-
-- [[Architecture]] - 架构概览
-- [[Focus-System]] - 番茄钟系统实现
-- [[Player-System]] - 播放器系统实现
-- [[Music-And-Playlist]] - 音乐和歌单管理
-- [[Developer-Console]] - 开发者控制台
-

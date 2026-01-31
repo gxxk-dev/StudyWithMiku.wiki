@@ -6,30 +6,31 @@
 
 ## 系统架构
 
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                              Vue Components                              │
-└───────────────────────────────────┬─────────────────────────────────────┘
-                                    │
-        ┌───────────────────────────┼───────────────────────────┐
-        │                           │                           │
-        ▼                           ▼                           ▼
-┌───────────────────┐   ┌───────────────────┐   ┌───────────────────┐
-│     useMusic      │   │usePlaylistManager │   │     usePlayer     │
-│    (音乐源管理)    │   │   (歌单管理)       │   │   (播放控制)      │
-└─────────┬─────────┘   └─────────┬─────────┘   └───────────────────┘
-          │                       │
-          ▼                       ▼
-┌───────────────────┐   ┌───────────────────┐
-│   meting.js       │   │localAudioStorage  │
-│  (Meting API)     │   │  (本地存储)        │
-└───────────────────┘   └───────────────────┘
-          │                       │
-          ▼                       ├─────────────────────┐
-┌───────────────────┐   ┌───────────────────┐   ┌───────────────────┐
-│  Third Party API  │   │      OPFS         │   │   IndexedDB       │
-│  (网易云/QQ音乐)   │   │ (托管模式存储)    │   │ (FileHandle存储)  │
-└───────────────────┘   └───────────────────┘   └───────────────────┘
+```mermaid
+flowchart TB
+    VueComponents["Vue Components"]
+
+    useMusic["useMusic<br/>(音乐源管理)"]
+    usePlaylistManager["usePlaylistManager<br/>(歌单管理)"]
+    usePlayer["usePlayer<br/>(播放控制)"]
+
+    meting["meting.js<br/>(Meting API)"]
+    localAudioStorage["localAudioStorage<br/>(本地存储)"]
+
+    ThirdPartyAPI["Third Party API<br/>(网易云/QQ音乐)"]
+    OPFS["OPFS<br/>(托管模式存储)"]
+    IndexedDB["IndexedDB<br/>(FileHandle存储)"]
+
+    VueComponents --> useMusic
+    VueComponents --> usePlaylistManager
+    VueComponents --> usePlayer
+
+    useMusic --> meting
+    usePlaylistManager --> localAudioStorage
+
+    meting --> ThirdPartyAPI
+    localAudioStorage --> OPFS
+    localAudioStorage --> IndexedDB
 ```
 
 ---
@@ -134,33 +135,25 @@ interface LocalSongReference {
 
 ### 三层缓存策略
 
-```
-请求歌单数据
-     │
-     ▼
-┌─────────────────────────────────────────────────────────────────┐
-│ 第1层: 模块级内存缓存 (Vue Ref)                                  │
-│ songs.value                                                     │
-│ - 最快访问速度                                                   │
-│ - 页面刷新后丢失                                                 │
-└─────────────────────────────────────────────────────────────────┘
-     │ 未命中
-     ▼
-┌─────────────────────────────────────────────────────────────────┐
-│ 第2层: localStorage 缓存                                        │
-│ swm_playlist_cache:{platform}:{id}                             │
-│ - 12小时有效期                                                  │
-│ - 跨会话持久化                                                   │
-│ - 先返回缓存，后台刷新                                           │
-└─────────────────────────────────────────────────────────────────┘
-     │ 未命中或过期
-     ▼
-┌─────────────────────────────────────────────────────────────────┐
-│ 第3层: Meting API 网络请求                                      │
-│ https://api.injahow.cn/meting/                                 │
-│ - 10秒超时                                                      │
-│ - 错误时使用过期缓存作为后备                                     │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+    Request["请求歌单数据"]
+
+    subgraph Layer1["第1层: 模块级内存缓存 (Vue Ref)"]
+        MemCache["songs.value<br/>- 最快访问速度<br/>- 页面刷新后丢失"]
+    end
+
+    subgraph Layer2["第2层: localStorage 缓存"]
+        LSCache["swm_playlist_cache:{platform}:{id}<br/>- 12小时有效期<br/>- 跨会话持久化<br/>- 先返回缓存，后台刷新"]
+    end
+
+    subgraph Layer3["第3层: Meting API 网络请求"]
+        APICache["https://api.injahow.cn/meting/<br/>- 10秒超时<br/>- 错误时使用过期缓存作为后备"]
+    end
+
+    Request --> Layer1
+    Layer1 -->|"未命中"| Layer2
+    Layer2 -->|"未命中或过期"| Layer3
 ```
 
 ### 核心实现
@@ -511,19 +504,25 @@ const removeSong = async (playlistId, songId, options = {}) => {
 
 ### 两种存储模式
 
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                         本地音频存储                                     │
-├─────────────────────────────────┬───────────────────────────────────────┤
-│         托管模式 (OPFS)          │          引用模式 (FileHandle)         │
-├─────────────────────────────────┼───────────────────────────────────────┤
-│ 文件完全由应用管理               │ 保持对用户本地文件的引用               │
-│ 存储在 Origin Private File System│ FileHandle 存储在 IndexedDB          │
-│ 跨浏览器兼容性较好               │ 需要 File System Access API           │
-│ 占用浏览器存储空间               │ 不占用额外存储空间                     │
-│ 文件不会因用户移动/删除而失效     │ 用户移动/删除文件后失效               │
-│ 可以完全离线使用                 │ 需要用户重新授权访问                   │
-└─────────────────────────────────┴───────────────────────────────────────┘
+```mermaid
+flowchart LR
+    subgraph ManagedMode["托管模式 (OPFS)"]
+        M1["文件完全由应用管理"]
+        M2["存储在 Origin Private File System"]
+        M3["跨浏览器兼容性较好"]
+        M4["占用浏览器存储空间"]
+        M5["文件不会因用户移动/删除而失效"]
+        M6["可以完全离线使用"]
+    end
+
+    subgraph ReferenceMode["引用模式 (FileHandle)"]
+        R1["保持对用户本地文件的引用"]
+        R2["FileHandle 存储在 IndexedDB"]
+        R3["需要 File System Access API"]
+        R4["不占用额外存储空间"]
+        R5["用户移动/删除文件后失效"]
+        R6["需要用户重新授权访问"]
+    end
 ```
 
 ### OPFS 实现（托管模式）
@@ -1056,14 +1055,3 @@ const isDuplicatePlaylist = (existing, imported) => {
   return existing.name === imported.name
 }
 ```
-
----
-
-## 相关文档
-
-- [[Architecture]] - 架构概览
-- [[Developer-Console#playlist]] - swm_dev.playlist API
-- [[Developer-Console#music]] - swm_dev.music API
-- [[Developer-Console#audio]] - swm_dev.audio API
-- [[Developer-Console#io]] - swm_dev.io API
-- [[Player-System]] - 播放器系统
