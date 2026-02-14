@@ -19,6 +19,7 @@ flowchart TB
         StatusPill["StatusPill Display"]
         PlayerUI["PlayerUI Controls"]
         FocusTimer["FocusTimer Display"]
+        AccountPanels["Account Panels"]
     end
 
     subgraph Composables["Composables 层"]
@@ -33,6 +34,12 @@ flowchart TB
             useStats["useStats"]
         end
 
+        subgraph AuthSync["Auth / Sync"]
+            useAuth["useAuth"]
+            useDataSync["useDataSync"]
+            useSyncEngine["useSyncEngine"]
+        end
+
         usePlaylistMgr["usePlaylistMgr (CRUD)"]
         PlayerAdapter["PlayerAdapter (Abstract)"]
         MetingService["Meting Service"]
@@ -42,6 +49,8 @@ flowchart TB
         localAudioStorage["localAudioStorage (OPFS/FileHandle)"]
         playlistImportExport["playlistImportExport"]
         onlineServer["onlineServer (WebSocket)"]
+        authService["auth.js (API)"]
+        dataSyncService["dataSync.js (API)"]
     end
 
     subgraph Storage["存储层"]
@@ -49,12 +58,14 @@ flowchart TB
         IndexedDB["IndexedDB (Handles)"]
         OPFS["OPFS (Audio)"]
         CacheAPI["Cache API (SW Cache)"]
+        D1Cloud["D1 Cloud (用户数据)"]
     end
 
-    subgraph ExternalAPI["外部 API 层"]
+    subgraph ExternalAPI["外部 API / 服务"]
         MetingAPI["Meting API (网易云/QQ音乐)"]
         SpotifyEmbed["Spotify Embed Controller"]
-        CFWorkers["CF Workers (在线计数)"]
+        CFWorkers["CF Workers (后端)"]
+        OAuthProviders["OAuth Providers"]
     end
 
     UserInteraction --> VueComponents
@@ -62,18 +73,27 @@ flowchart TB
     StatusPill -->|":prop computed"| useFocus
     PlayerUI -->|"@events"| usePlayer
     FocusTimer --> useFocus
+    AccountPanels --> AuthSync
 
     useFocus --> FocusSubModules
     usePlayer --> PlayerAdapter
     useMusic --> MetingService
 
+    useAuth --> authService
+    useDataSync --> dataSyncService
+    useSyncEngine --> useDataSync
+
     usePlaylistMgr --> localAudioStorage
     localAudioStorage --> Storage
     playlistImportExport --> Storage
     onlineServer --> CFWorkers
+    authService --> CFWorkers
+    dataSyncService --> CFWorkers
 
     MetingService --> MetingAPI
     PlayerAdapter --> SpotifyEmbed
+    CFWorkers --> D1Cloud
+    CFWorkers --> OAuthProviders
 ```
 
 ### 数据流类型
@@ -218,6 +238,7 @@ export const useSession = () => {
 | IndexedDB | FileHandle 引用 | 无明确限制 | 异步 |
 | OPFS | 大文件（音频） | 设备存储空间 | 异步 |
 | Cache API | 网络资源缓存 | 配额管理 | 异步 |
+| D1 (Cloud) | 用户数据云端同步 | 5MB/用户 | 异步 |
 
 ---
 
@@ -366,7 +387,24 @@ export const STORAGE_KEYS = {
   // Focus 番茄钟
   FOCUS_RECORDS: 'swm_focus_records',
   FOCUS_SETTINGS: 'swm_focus_settings',
-  FOCUS_CURRENT: 'swm_focus_current'
+  FOCUS_CURRENT: 'swm_focus_current',
+
+  // 分享卡片
+  SHARE_CARD_CONFIG: 'swm_share_card_config',
+
+  // 自定义视频
+  CUSTOM_VIDEOS: 'swm_custom_videos',
+
+  // 认证
+  AUTH_ACCESS_TOKEN: 'swm_access_token',   // (legacy, 已弃用)
+  AUTH_REFRESH_TOKEN: 'swm_refresh_token', // (legacy, 已弃用)
+  AUTH_USER: 'swm_user_info',
+
+  // 同步
+  SYNC_VERSION_PREFIX: 'swm_sync_version', // + _{dataType}
+
+  // 数据迁移
+  DATA_VERSION: 'swm_data_version'
 }
 ```
 
@@ -885,3 +923,115 @@ export const useXxx = () => {
   return { /* ... */ }
 }
 ```
+
+---
+
+## 云端同步数据流
+
+认证用户的数据通过 [[Cloud-Sync]] 系统在客户端和服务端之间同步。以下是数据流概览。
+
+### 上传数据流
+
+```mermaid
+flowchart LR
+    LocalChange["本地数据变更"]
+    Queue["加入离线队列"]
+    Compress["CBOR 压缩编码"]
+    Upload["PUT /api/data/:type"]
+    Validate["服务端验证"]
+    Store["存储到 D1"]
+
+    LocalChange --> Queue --> Compress --> Upload --> Validate --> Store
+```
+
+### 下载数据流
+
+```mermaid
+flowchart LR
+    Request["GET /api/data/:type"]
+    Fetch["从 D1 读取"]
+    Decode["CBOR 解码解压"]
+    Merge["与本地数据合并"]
+    Save["写入 localStorage"]
+
+    Request --> Fetch --> Decode --> Merge --> Save
+```
+
+### 冲突解决数据流
+
+```mermaid
+flowchart TB
+    Upload["客户端上传 (version=N)"]
+    Check{"服务端版本 == N?"}
+    Accept["接受写入"]
+    Conflict["返回 409 + 服务端数据"]
+    Resolve["客户端合并两份数据"]
+    ForceUpload["强制上传 (version=null)"]
+
+    Upload --> Check
+    Check -->|"是"| Accept
+    Check -->|"否"| Conflict --> Resolve --> ForceUpload --> Accept
+```
+
+各数据类型的冲突解决策略不同（ID 去重+LWW、Deep Merge 等），详见 [[Cloud-Sync#冲突解决]]。
+
+---
+
+## 认证 Token 存储模式
+
+认证系统采用分层存储策略，将不同安全等级的数据存放在不同位置：
+
+| 数据 | 存储位置 | 安全考虑 |
+|------|---------|---------|
+| Access Token | **内存**（JS 变量） | XSS 无法窃取，页面刷新后失效 |
+| Refresh Token | **HttpOnly Cookie** | JavaScript 无法读取，防止 XSS 窃取 |
+| Token 过期时间 | localStorage (`swm_token_expires_at`) | 仅用于判断是否需要刷新 |
+| Token 类型 | localStorage (`swm_token_type`) | 非敏感信息 |
+| 用户信息 | localStorage (`swm_user_info`) | 用于 UI 展示，非认证凭据 |
+| 设备 ID | localStorage (`swm_device_id`) | 设备标识符 |
+
+`authStorage` 模块（`src/utils/authStorage.js`）封装了这些存储操作，提供 `hasValidAuth()` 方法快速检查认证状态。
+
+页面刷新后 Access Token 会丢失，此时通过 Cookie 中的 Refresh Token 自动重新获取。详见 [[Authentication-System#Token 策略]]。
+
+---
+
+## 数据迁移服务
+
+`src/services/migration.js` 提供 localStorage 数据结构的版本升级能力：
+
+### 版本检测
+
+```javascript
+import { CURRENT_DATA_VERSION, getDataVersion, runMigrations } from '@/services/migration'
+
+// 当前数据版本存储在 localStorage: swm_data_version
+const currentVersion = getDataVersion()  // 从 localStorage 读取
+const latestVersion = CURRENT_DATA_VERSION  // 代码中定义的最新版本
+
+if (currentVersion < latestVersion) {
+  // 需要执行迁移
+}
+```
+
+### 备份与回滚
+
+迁移前自动创建备份，所有 `swm_` 前缀的 localStorage 键值会被复制到 `swm_backup_` 前缀下：
+
+- `createBackup()` — 创建备份快照
+- `restoreFromBackup()` — 从备份恢复
+- `hasBackup()` — 检查备份是否存在
+- `clearBackup()` — 清理备份
+
+### 迁移执行
+
+```javascript
+const report = await runMigrations({
+  autoRollback: true,          // 失败时自动回滚
+  clearBackupOnSuccess: false  // 成功后保留备份
+})
+
+// report: { success, migratedFrom, migratedTo, errors, rolledBack }
+```
+
+`usePWA` composable 集成了迁移检测，通过 `hasPendingMigration` computed 属性提示用户。

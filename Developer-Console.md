@@ -262,3 +262,209 @@ swm_dev.setColorMode(false)
 // 查看当前模式
 swm_dev.getColorMode()
 ```
+
+---
+
+## 模块总览
+
+| 模块 | 对象路径 | 说明 |
+|------|---------|------|
+| `player` | `swm_dev.player` | 播放器控制（play/pause/seek/volume） |
+| `focus` | `swm_dev.focus` | 番茄钟状态和控制 |
+| `playlist` | `swm_dev.playlist` | 歌单 CRUD 和管理 |
+| `music` | `swm_dev.music` | 音乐源管理和缓存 |
+| `toast` | `swm_dev.toast` | 通知系统 |
+| `config` | `swm_dev.config` | 运行时配置修改 |
+| `auth` | `swm_dev.auth` | 认证状态和操作 |
+| `sync` | `swm_dev.sync` | 云端数据同步 |
+| `authStorage` | `swm_dev.authStorage` | Token/认证信息存储工具 |
+
+---
+
+## auth 模块
+
+`swm_dev.auth` 暴露 `useAuth()` composable 的完整实例，用于调试认证流程。
+
+### 响应式引用 (Refs)
+
+```javascript
+swm_dev.auth.user                    // Ref<Object|null> 当前用户信息
+swm_dev.auth.isAuthenticated         // Ref<boolean> 是否已认证
+swm_dev.auth.isLoading               // Ref<boolean> 操作加载中
+swm_dev.auth.error                   // Ref<Object|null> 错误信息 {code, message, type}
+swm_dev.auth.devices                 // Ref<Array> 已注册的 WebAuthn 设备
+swm_dev.auth.authMethods             // Ref<Array> 所有认证方法 (WebAuthn + OAuth)
+swm_dev.auth.availableProviders      // Ref<Object> 可用的认证提供商
+```
+
+### 方法
+
+```javascript
+// 登录与注册
+await swm_dev.auth.login('username')
+await swm_dev.auth.register('username', 'deviceName')
+swm_dev.auth.loginWithOAuth('github')
+
+// 注销
+await swm_dev.auth.logout()
+
+// 设备管理
+await swm_dev.auth.getDevices()
+await swm_dev.auth.addDevice('新设备')
+await swm_dev.auth.removeDevice('credentialId')
+
+// 认证方法管理
+await swm_dev.auth.getAuthMethods()
+await swm_dev.auth.linkOAuthProvider('google')
+await swm_dev.auth.unlinkOAuthAccount('accountId')
+
+// 用户资料
+await swm_dev.auth.updateProfile({ displayName: '新名称', email: 'new@email.com' })
+
+// Token 管理
+await swm_dev.auth.refreshTokenIfNeeded()
+
+// 配置
+await swm_dev.auth.fetchConfig()
+
+// 工具
+swm_dev.auth.clearError()
+```
+
+### 计算属性
+
+```javascript
+swm_dev.auth.isWebAuthnSupported     // Computed<boolean> 浏览器是否支持 WebAuthn
+swm_dev.auth.hasDevices              // Computed<boolean> 是否有已注册设备
+```
+
+### 使用示例
+
+```javascript
+// 检查当前认证状态
+console.log('已认证:', swm_dev.auth.isAuthenticated.value)
+console.log('用户:', swm_dev.auth.user.value)
+
+// 查看所有认证方法
+await swm_dev.auth.getAuthMethods()
+console.log(swm_dev.auth.authMethods.value)
+
+// 查看设备列表
+await swm_dev.auth.getDevices()
+swm_dev.auth.devices.value.forEach(d => console.log(d.deviceName, d.lastUsedAt))
+```
+
+---
+
+## sync 模块
+
+`swm_dev.sync` 暴露 `useDataSync()` composable 的完整实例，用于调试数据同步。
+
+### 响应式引用 (Refs)
+
+```javascript
+swm_dev.sync.syncStatus              // Ref<Object> 各数据类型的同步状态
+swm_dev.sync.isSyncing               // Ref<boolean> 是否正在同步
+swm_dev.sync.lastSyncTime            // Ref<number> 最后同步时间戳
+swm_dev.sync.pendingChanges          // Ref<Array> 离线队列中的待处理变更
+swm_dev.sync.error                   // Ref<Object|null> 同步错误
+```
+
+### 方法
+
+```javascript
+// 全量同步
+await swm_dev.sync.triggerSync()
+
+// 单类型操作
+await swm_dev.sync.uploadData('focus_records', recordsArray)
+await swm_dev.sync.downloadData('focus_records')
+
+// 队列管理
+swm_dev.sync.queueChange('focus_settings', settingsObj)
+await swm_dev.sync.processQueue()
+swm_dev.sync.cancelPendingSync()
+
+// 工具
+swm_dev.sync.clearError()
+```
+
+### 计算属性
+
+```javascript
+swm_dev.sync.hasPendingChanges       // Computed<boolean> 是否有待处理变更
+swm_dev.sync.isOnline                // Computed<boolean> 网络是否在线
+swm_dev.sync.canSync                 // Computed<boolean> 是否可以同步
+```
+
+### 使用示例
+
+```javascript
+// 检查同步状态
+console.log('正在同步:', swm_dev.sync.isSyncing.value)
+console.log('待处理变更:', swm_dev.sync.pendingChanges.value.length)
+console.log('可以同步:', swm_dev.sync.canSync.value)
+
+// 手动触发全量同步
+await swm_dev.sync.triggerSync()
+
+// 查看各类型同步状态
+Object.entries(swm_dev.sync.syncStatus.value).forEach(([type, status]) => {
+  console.log(type, '版本:', status.version, '已同步:', status.synced)
+})
+```
+
+---
+
+## authStorage 模块
+
+`swm_dev.authStorage` 直接暴露 `authStorage` 工具模块，用于检查和操作 Token 存储。
+
+### 方法
+
+```javascript
+// Token 操作
+swm_dev.authStorage.getAccessToken()           // 获取内存中的 Access Token
+swm_dev.authStorage.getTokenType()             // 获取 Token 类型 (默认 'Bearer')
+swm_dev.authStorage.getTokenExpiresAt()        // 获取过期时间戳
+swm_dev.authStorage.isTokenExpiringSoon(60)     // 是否即将过期 (阈值秒数)
+swm_dev.authStorage.isTokenExpired()            // 是否已过期
+swm_dev.authStorage.getTokens()                // 获取完整 Token 对象
+swm_dev.authStorage.clearTokens()              // 清除所有 Token
+
+// 用户信息
+swm_dev.authStorage.getUser()                  // 获取存储的用户信息
+swm_dev.authStorage.saveUser(userObj)           // 保存用户信息
+swm_dev.authStorage.clearUser()                // 清除用户信息
+
+// 设备 ID
+swm_dev.authStorage.getDeviceId()              // 获取设备 ID
+swm_dev.authStorage.saveDeviceId('id')         // 保存设备 ID
+swm_dev.authStorage.clearDeviceId()            // 清除设备 ID
+
+// 综合操作
+swm_dev.authStorage.hasValidAuth()             // 快速检查认证状态
+swm_dev.authStorage.clearAllAuthData()         // 清除所有认证数据
+swm_dev.authStorage.cleanupLegacyKeys()        // 清理旧版键名
+```
+
+### 使用示例
+
+```javascript
+// 检查认证是否有效
+console.log('认证有效:', swm_dev.authStorage.hasValidAuth())
+console.log('Token 过期:', swm_dev.authStorage.isTokenExpired())
+
+// 查看用户信息
+console.log(swm_dev.authStorage.getUser())
+
+// 调试 Token 状态
+const expiresAt = swm_dev.authStorage.getTokenExpiresAt()
+if (expiresAt) {
+  const remaining = (expiresAt - Date.now()) / 1000
+  console.log('Token 剩余时间:', remaining, '秒')
+}
+
+// 紧急清除所有认证数据
+swm_dev.authStorage.clearAllAuthData()
+```

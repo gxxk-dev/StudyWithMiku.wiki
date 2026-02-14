@@ -10,9 +10,18 @@
 StudyWithMiku/
 ├── src/                        # 前端源码
 │   ├── components/             # Vue 组件
+│   │   ├── common/             # 通用组件
+│   │   │   └── UserAvatar.vue  # 多源头像组件
 │   │   ├── settings/           # 设置相关组件
 │   │   │   └── tabs/           # 设置面板选项卡
-│   │   │       └── stats/      # 统计相关组件
+│   │   │       ├── stats/      # 统计相关组件
+│   │   │       └── account/    # 账号相关组件
+│   │   │           ├── AccountLoginPanel.vue
+│   │   │           ├── AccountProfilePanel.vue
+│   │   │           ├── AccountDeviceList.vue
+│   │   │           ├── AccountSyncPanel.vue
+│   │   │           ├── OAuthButton.vue
+│   │   │           └── AccountDeleteConfirm.vue
 │   │   ├── Toast.vue           # 通知组件
 │   │   ├── StatusPill.vue      # 状态胶囊
 │   │   └── ...
@@ -23,13 +32,18 @@ StudyWithMiku/
 │   │   │   ├── useTimer.js     # 计时器实现
 │   │   │   ├── useSession.js   # 状态机管理
 │   │   │   ├── useRecords.js   # 记录管理
-│   │   │   └── useStats.js     # 统计计算
+│   │   │   ├── useStats.js     # 统计计算
+│   │   │   └── useSyncEngine.js # 专注记录同步引擎
 │   │   │
 │   │   ├── useFocus.js         # 番茄钟统一入口（外观模式）
 │   │   ├── usePlayer.js        # 播放器状态管理
 │   │   ├── useMusic.js         # 音乐源管理
 │   │   ├── usePlaylistManager.js # 歌单管理
 │   │   ├── useToast.js         # 通知系统
+│   │   ├── useAuth.js          # 认证状态管理
+│   │   ├── useDataSync.js      # 云端数据同步
+│   │   ├── useAppBootstrap.js  # 应用启动引导
+│   │   ├── usePWA.js           # PWA 功能管理
 │   │   └── ...
 │   │
 │   ├── player/                 # 播放器抽象层
@@ -46,10 +60,14 @@ StudyWithMiku/
 │   │   ├── localAudioStorage.js # 本地音频存储
 │   │   ├── playlistImportExport.js # 导入导出
 │   │   ├── onlineServer.js     # 在线计数服务
-│   │   └── runtimeConfig.js    # 运行时配置
+│   │   ├── runtimeConfig.js    # 运行时配置
+│   │   ├── auth.js             # 认证 API 服务
+│   │   ├── dataSync.js         # 数据同步 API 服务
+│   │   └── migration.js        # 数据迁移服务
 │   │
 │   ├── config/                 # 配置
-│   │   └── constants.js        # 全局常量
+│   │   ├── constants.js        # 全局常量
+│   │   └── oauthProviders.js   # OAuth 提供商配置
 │   │
 │   ├── dev/                    # 开发者控制台
 │   │   ├── index.js            # swm_dev 入口
@@ -61,7 +79,11 @@ StudyWithMiku/
 │   ├── utils/                  # 工具函数
 │   │   ├── storage.js          # localStorage 封装
 │   │   ├── cache.js            # 缓存工具
-│   │   └── exportUtils.js      # 导出工具
+│   │   ├── exportUtils.js      # 导出工具
+│   │   ├── authStorage.js      # Token/认证信息存储
+│   │   ├── cborClient.js       # CBOR 编解码客户端
+│   │   ├── syncConflictResolver.js # 同步冲突解决
+│   │   └── webauthnHelper.js   # WebAuthn 浏览器 API 封装
 │   │
 │   ├── types/                  # 类型定义（JSDoc）
 │   │   ├── playlist.js
@@ -70,11 +92,44 @@ StudyWithMiku/
 │   ├── styles/                 # 全局样式
 │   └── main.js                 # 应用入口
 │
+├── shared/                     # 前后端共享代码
+│   └── cbor/                   # CBOR 编解码（共享）
+│       ├── index.js            # 统一导出
+│       ├── mappings.js         # 键/枚举映射表
+│       ├── encoder.js          # 压缩编码
+│       └── decoder.js          # 解压解码
+│
 ├── workers/                    # Cloudflare Workers 后端
-│   ├── index.js                # Worker 入口
-│   ├── online-counter.js       # Durable Object
-│   ├── middleware/             # 中间件
-│   └── services/               # 后端服务
+│   ├── index.js                # Worker 入口（Hono 应用）
+│   ├── constants.js            # 后端常量
+│   ├── auth-challenge.js       # Durable Object: WebAuthn 挑战
+│   ├── rate-limiter.js         # Durable Object: 速率限制
+│   ├── online-counter.js       # Durable Object: 在线计数
+│   ├── db/                     # 数据库
+│   │   ├── index.js            # Drizzle 客户端工厂
+│   │   └── schema.js           # 表定义（5 张表）
+│   ├── middleware/             # 中间件（5 个）
+│   │   ├── envDefaults.js
+│   │   ├── securityHeaders.js
+│   │   ├── cors.js
+│   │   ├── auth.js
+│   │   └── rateLimit.js
+│   ├── routes/                 # 路由
+│   │   ├── auth/               # 认证路由组（7 个文件）
+│   │   ├── oauth.js            # OAuth 路由
+│   │   └── data.js             # 数据同步路由
+│   ├── services/               # 业务逻辑（9 个服务）
+│   ├── schemas/                # Zod 验证模式
+│   │   └── auth.js
+│   └── utils/                  # 工具函数
+│       ├── authHelpers.js
+│       ├── cookie.js
+│       ├── avatar.js
+│       └── cborServer.js
+│
+├── migrations/                 # D1 数据库迁移
+│   ├── 0000_strong_lily_hollister.sql
+│   └── meta/
 │
 ├── tests/                      # 测试
 │   ├── unit/                   # 单元测试
@@ -99,6 +154,7 @@ flowchart TB
         StatusPill["StatusPill"]
         Toast["Toast"]
         Player["Player"]
+        AccountPanels["Account Panels"]
         Others["..."]
     end
 
@@ -106,6 +162,7 @@ flowchart TB
         useFocus["useFocus (Facade)"]
         usePlayer["usePlayer (State Mgmt)"]
         useMusic["useMusic (Cache Layer)"]
+        useAppBootstrap["useAppBootstrap"]
 
         subgraph FocusSub["Focus 子模块"]
             useSession["useSession"]
@@ -116,6 +173,17 @@ flowchart TB
 
         PlayerAdapter["PlayerAdapter (Adapter)"]
         MetingService["Meting Service"]
+
+        subgraph AuthLayer["Auth Layer"]
+            useAuth["useAuth (Singleton)"]
+            authStorage["authStorage"]
+        end
+
+        subgraph SyncLayer["Sync Layer"]
+            useDataSync["useDataSync"]
+            useSyncEngine["useSyncEngine"]
+            cborClient["cborClient"]
+        end
     end
 
     subgraph ServicesLayer["Services Layer"]
@@ -123,13 +191,20 @@ flowchart TB
         IndexedDB["IndexedDB (Handles)"]
         OPFS["OPFS (Audio)"]
         CacheAPI["Cache API (SW Cache)"]
+        D1Cloud["D1 Cloud (Sync)"]
     end
 
     VueComponents --> ComposablesLayer
     useFocus --> FocusSub
     usePlayer --> PlayerAdapter
     useMusic --> MetingService
+    AccountPanels --> AuthLayer
+    AccountPanels --> SyncLayer
+    useSyncEngine --> useDataSync
+    useDataSync --> cborClient
     ComposablesLayer --> ServicesLayer
+    AuthLayer -->|"HTTPS"| D1Cloud
+    SyncLayer -->|"CBOR / JSON"| D1Cloud
 ```
 
 ### 前后端数据流
@@ -142,18 +217,44 @@ flowchart LR
     end
 
     subgraph CFWorkers["Cloudflare Workers"]
+        subgraph MiddlewareStack["Middleware"]
+            envDefaults["envDefaults"]
+            securityHeaders["securityHeaders"]
+            cors["CORS"]
+            authMW["Auth (JWT)"]
+            rateLimitMW["Rate Limit"]
+        end
+
         HonoRouter["Hono.js Router"]
-        DurableObjects["Durable Objects (Online Counter)"]
+
+        subgraph DurableObjects["Durable Objects"]
+            OnlineCounter["OnlineCounter"]
+            AuthChallenge["AuthChallenge"]
+            RateLimiter["RateLimiter"]
+        end
+
+        subgraph D1DB["D1 Database"]
+            Users["users"]
+            Credentials["credentials"]
+            OAuthAccounts["oauth_accounts"]
+            UserData["user_data"]
+            TokenBlacklist["token_blacklist"]
+        end
+
+        MiddlewareStack --> HonoRouter
         HonoRouter --> DurableObjects
+        HonoRouter --> D1DB
     end
 
-    subgraph ThirdParty["Third Party API"]
+    subgraph ThirdParty["Third Party"]
         MetingAPI["网易云/QQ音乐"]
+        OAuthProviders["OAuth Providers"]
     end
 
     Browser <-->|"WebSocket"| CFWorkers
     Browser <-->|"REST API"| CFWorkers
-    Browser -->|"Meting API"| ThirdParty
+    Browser -->|"Meting API"| MetingAPI
+    CFWorkers <-->|"OAuth 2.0"| OAuthProviders
 ```
 
 ---
@@ -380,32 +481,10 @@ export const useSession = () => {
 **问题**：播放器状态变化时，需要同步更新 Media Session（系统媒体控制）；系统媒体控制操作时，需要反向控制播放器。
 
 **解决方案**：
-1. **播放器事件系统**：`PlayerAdapter` 内置 `on/emit/off` 事件机制
+1. **播放器事件系统**：`PlayerAdapter` 内置 `on/emit/off` 事件机制（实现见 [[Player-System]]）
 2. **Media Session 桥接**：使用 Vue `watch` 监听响应式状态变化
 
 ```javascript
-// src/player/PlayerAdapter.js
-export class PlayerAdapter {
-  constructor() {
-    this._listeners = new Map()
-  }
-
-  on(event, callback) {
-    if (!this._listeners.has(event)) {
-      this._listeners.set(event, new Set())
-    }
-    this._listeners.get(event).add(callback)
-    return () => this.off(event, callback)
-  }
-
-  emit(event, data) {
-    const listeners = this._listeners.get(event)
-    if (listeners) {
-      listeners.forEach(callback => callback(data))
-    }
-  }
-}
-
 // src/player/mediaSessionBridge.js
 export function setupMediaSession(player) {
   const unwatchers = []
@@ -450,3 +529,63 @@ flowchart LR
 - 松耦合，播放器不依赖 Media Session
 - 基于 Vue 响应式，自动追踪依赖
 - 便于清理和资源释放
+
+---
+
+### 6. Provider Config Registry Pattern
+
+**应用场景**：OAuth 集成
+
+**问题**：系统支持多个 OAuth 提供商，每个提供商有不同的 URL、Scope 和 UI 元数据，如何统一管理？
+
+**解决方案**：将提供商配置集中到注册表对象中，通过 provider key 查找：
+
+```javascript
+// src/config/oauthProviders.js — 前端 UI 元数据
+const OAUTH_PROVIDERS = {
+  github: { label: 'GitHub', icon: 'mdi:github', hoverBg: '...' },
+  google: { label: 'Google', icon: 'flat-color-icons:google', ... },
+  // ...
+}
+
+export const getProviderMeta = (provider) =>
+  OAUTH_PROVIDERS[provider] || { label: provider, icon: 'mdi:account' }
+```
+
+```javascript
+// workers/constants.js — 后端 OAuth 配置
+const OAUTH_CONFIG = {
+  GITHUB: { AUTHORIZE_URL, TOKEN_URL, USER_URL, SCOPE },
+  GOOGLE: { ... },
+  // ...
+}
+```
+
+新增 OAuth 提供商只需在两个注册表中添加配置条目。
+
+---
+
+### 7. Data-Driven Validation
+
+**应用场景**：后端数据验证
+
+**问题**：不同 API 端点接受不同的数据格式，如何避免在每个路由中重复编写验证逻辑？
+
+**解决方案**：使用 Zod 定义 Schema，通过数据类型映射表自动选择对应的 Schema：
+
+```javascript
+// workers/schemas/auth.js
+const dataTypeSchemas = {
+  focus_records: focusRecordsSchema,
+  focus_settings: focusSettingsSchema,
+  playlists: playlistsDataSchema,
+  user_settings: userSettingsSchema,
+  share_config: shareConfigSchema
+}
+
+// 路由中使用
+const schema = dataTypeSchemas[dataType]
+const result = schema.safeParse(data)
+```
+
+新增数据类型只需在 Schema 映射表中添加条目，路由代码无需修改。
