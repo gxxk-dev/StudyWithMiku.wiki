@@ -1,19 +1,19 @@
 # 云同步系统
 
-> 本文档详细介绍 StudyWithMiku 的云端数据同步系统，包括同步架构、CBOR 编码协议、冲突解决策略和离线队列机制。
+> 本文档详细介绍 StudyWithMiku 的云端数据同步系统，包括同步架构、Protobuf 编码协议、冲突解决策略和离线队列机制。
 
 ---
 
 ## 概述
 
-云同步系统允许已认证用户在多设备间同步番茄钟记录、设置、歌单等数据。系统采用 **乐观并发控制 + CBOR 二进制编码** 设计，在保证数据一致性的同时最小化传输体积。
+云同步系统允许已认证用户在多设备间同步番茄钟记录、设置、歌单等数据。系统采用 **乐观并发控制 + Protobuf 二进制编码** 设计，在保证数据一致性的同时最小化传输体积。
 
 ```mermaid
 flowchart TB
     subgraph Client["浏览器"]
         useDataSync["useDataSync()"]
         useSyncEngine["useSyncEngine()"]
-        cborClient["cborClient"]
+        protobufClient["protobufClient"]
         conflictResolver["syncConflictResolver"]
         offlineQueue["离线队列 (localStorage)"]
     end
@@ -21,18 +21,18 @@ flowchart TB
     subgraph Server["Cloudflare Workers"]
         DataRoutes["/api/data/:type"]
         UserDataService["userData Service"]
-        cborServer["cborServer"]
+        protobufServer["protobufServer"]
         D1["D1 Database (user_data)"]
     end
 
-    useDataSync --> cborClient
+    useDataSync --> protobufClient
     useDataSync --> conflictResolver
     useDataSync --> offlineQueue
     useSyncEngine --> useDataSync
 
-    cborClient -->|"CBOR / JSON"| DataRoutes
+    protobufClient -->|"Protobuf"| DataRoutes
     DataRoutes --> UserDataService
-    UserDataService --> cborServer
+    UserDataService --> protobufServer
     UserDataService --> D1
 ```
 
@@ -40,7 +40,7 @@ flowchart TB
 
 ## 数据类型
 
-系统支持 5 种数据类型，各有独立的大小限制和验证规则：
+系统支持 6 种数据类型，各有独立的大小限制和验证规则：
 
 | 数据类型 | 说明 | 大小限制 | 条目限制 |
 |----------|------|----------|----------|
@@ -49,6 +49,7 @@ flowchart TB
 | `playlists` | 歌单数据（含歌曲元信息） | 200 KB | 50 个歌单，每个 500 首歌 |
 | `user_settings` | 用户偏好设置 | 1 KB | — |
 | `share_config` | 分享卡片配置 | 10 KB | — |
+| `hook_settings` | 钩子设置 | 1 KB | — |
 
 **用户总配额**: 5 MB（所有数据类型合计）
 
@@ -61,6 +62,7 @@ flowchart TB
 | `playlists` | `STORAGE_KEYS.PLAYLISTS` (`swm_playlists`) |
 | `user_settings` | `STORAGE_KEYS.USER_SETTINGS` (`swm_settings`) |
 | `share_config` | `STORAGE_KEYS.SHARE_CARD_CONFIG` (`swm_share_card_config`) |
+| `hook_settings` | `swm_hooks` |
 
 ---
 
@@ -74,12 +76,12 @@ sequenceDiagram
     participant S as 服务端
 
     C->>C: 读取本地数据和版本号
-    C->>C: CBOR 编码压缩
+    C->>C: Protobuf 编码
     C->>S: PUT /api/data/:type {data, version}
 
     alt 版本匹配
         S->>S: 验证数据格式和大小
-        S->>S: CBOR 编码存储到 D1
+        S->>S: Protobuf 编码存储到 D1
         S->>S: version++
         S-->>C: {success: true, version}
         C->>C: 更新本地版本号
@@ -100,9 +102,9 @@ sequenceDiagram
 
     C->>S: GET /api/data/:type
     S->>S: 从 D1 读取数据
-    S->>S: 自动检测格式 (JSON/CBOR)
+    S->>S: Protobuf 解码
     S-->>C: {type, data, version}
-    C->>C: CBOR 解码解压
+    C->>C: Protobuf 解码
     C->>C: 与本地数据合并
     C->>C: 写入 localStorage
     C->>C: 更新本地版本号
@@ -124,40 +126,30 @@ sequenceDiagram
 
 `useSyncEngine` 是专门为专注记录设计的同步引擎，提供更精细的控制：
 
-### 协议版本检查
+### 协议版本
 
-```javascript
-// src/composables/focus/useSyncEngine.js
-const checkProtocol = async () => {
-  // 通过 X-Sync-Protocol-Version 响应头检查
-  // 服务端协议版本 >= MIN_SUPPORTED (1) 才允许同步
-  // 不兼容时设置 protocolMismatch = true
-}
-```
+同步引擎使用 `PROTOBUF_PROTOCOL_VERSION` 常量（值为 `1`）标识当前协议版本。该常量在 `shared/proto/index.js` 中定义，前后端共享，确保编解码兼容性。
 
 ### 同步逻辑
 
 ```javascript
 const sync = async () => {
-  // 1. 检查协议兼容性
-  await checkProtocol()
-
-  // 2. 获取服务端版本
+  // 1. 获取服务端版本
   const serverVer = await fetchServerVersion()
 
-  // 3. 如果版本不同或有本地变更
+  // 2. 如果版本不同或有本地变更
   if (serverVer !== localVersion || queue.length > 0) {
-    // 4. 下载服务端数据
+    // 3. 下载服务端数据
     const serverData = await downloadFullData()
 
-    // 5. 与本地记录合并
+    // 4. 与本地记录合并
     const merged = mergeFocusRecords(localRecords, serverData)
 
-    // 6. 上传合并后的数据
+    // 5. 上传合并后的数据
     await uploadFullData(merged)
   }
 
-  // 7. 清空变更队列
+  // 6. 清空变更队列
   clearQueue()
 }
 ```
@@ -269,81 +261,170 @@ flowchart TB
 
 ---
 
-## CBOR 编码
+## Protobuf 编码
 
-### 为什么使用 CBOR
+### 为什么使用 Protobuf
 
-**CBOR (Concise Binary Object Representation)** 是一种二进制数据格式，相比 JSON：
+**Protocol Buffers (Protobuf)** 是 Google 开发的高效二进制序列化格式，相比 JSON：
 
-- 编码体积减少 50-70%（通过数字键替代字符串键 + 枚举值压缩）
-- 原生支持二进制数据
-- 解析速度更快
+- 编码体积显著减小（强类型 + varint 编码 + 字段编号替代字符串键）
+- 严格的 schema 定义，前后端通过 `.proto` 文件共享类型约定
+- 自动生成的编解码代码，减少手工映射出错
+- 原生支持枚举、嵌套消息、`oneof` 等丰富类型
 
-### Key/Enum 映射表
+### Proto 定义
 
-CBOR 编码的核心是将可读的字符串键和枚举值替换为紧凑的数字：
+消息定义位于 `shared/proto/studymiku.proto`，使用 Proto3 语法。主要的信封消息：
 
-```javascript
-// shared/cbor/mappings.js
-
-// 专注记录键映射
-FOCUS_RECORD_KEYS = {
-  id: 1, mode: 2, startTime: 3, endTime: 4,
-  duration: 5, elapsed: 6, completionType: 7, updatedAt: 8
+```protobuf
+message SyncRequest {
+  optional int32 version = 1;
+  oneof data {
+    FocusRecords   focus_records   = 10;
+    FocusSettings  focus_settings  = 11;
+    Playlists      playlists       = 12;
+    UserSettings   user_settings   = 13;
+    ShareConfig    share_config    = 14;
+    HookSettings   hook_settings   = 15;
+  }
 }
 
-// 专注模式枚举
-FOCUS_MODE_MAP = { focus: 1, shortBreak: 2, longBreak: 3 }
-
-// 完成类型枚举
-COMPLETION_TYPE_MAP = {
-  completed: 1, cancelled: 2, skipped: 3, interrupted: 4, disabled: 5
+message SyncResponse {
+  string type                       = 1;
+  int32  version                    = 2;
+  bool   success                    = 3;
+  optional string error             = 4;
+  optional string code              = 5;
+  bool   conflict                   = 6;
+  optional int32  serverVersion     = 7;
+  optional bool   merged            = 8;
+  oneof data {
+    FocusRecords   focus_records    = 10;
+    FocusSettings  focus_settings   = 11;
+    Playlists      playlists        = 12;
+    UserSettings   user_settings    = 13;
+    ShareConfig    share_config     = 14;
+    HookSettings   hook_settings    = 15;
+  }
+  oneof serverData {
+    FocusRecords   server_focus_records   = 20;
+    FocusSettings  server_focus_settings  = 21;
+    Playlists      server_playlists       = 22;
+    UserSettings   server_user_settings   = 23;
+    ShareConfig    server_share_config    = 24;
+    HookSettings   server_hook_settings   = 25;
+  }
 }
-
-// 歌单键映射
-PLAYLIST_ITEM_KEYS = {
-  id: 1, name: 2, cover: 3, order: 4,
-  mode: 5, source: 6, sourceId: 7, songs: 8
-}
-
-// 歌曲键映射
-SONG_KEYS = { id: 1, name: 2, artist: 3, url: 4, cover: 5, lrc: 6 }
 ```
 
-### 编码/解码流程
+自动生成的 JS 绑定位于 `shared/proto/gen/studymiku_pb.js`，由构建工具根据 `.proto` 文件生成。
+
+### 枚举映射
+
+编解码层在 JS 语义值与 Proto 枚举值之间自动转换。映射定义在 `shared/proto/index.js`：
+
+| JS 字段 / 类型 | JS 值 | Proto 枚举值 |
+|----------------|-------|-------------|
+| **FocusMode** | `focus` | `FOCUS` |
+| | `shortBreak` | `SHORT_BREAK` |
+| | `longBreak` | `LONG_BREAK` |
+| **CompletionType** | `completed` | `COMPLETED` |
+| | `cancelled` | `CANCELLED` |
+| | ... | ... |
+| **PlaylistMode** | `playlist` | `PLAYLIST` |
+| | `collection` | `COLLECTION` |
+| **PlaylistSource** | `netease` | `NETEASE` |
+| | `tencent` | `TENCENT` |
+| | `spotify` | `SPOTIFY` |
+| | `local` | `LOCAL` |
+| **HookTrigger** | `focus_start` | `HOOK_FOCUS_START` |
+| | ... | ... |
+| **HookProvider** | `notification` | `PROVIDER_NOTIFICATION` |
+| | `sound` | `PROVIDER_SOUND` |
+| | `push` | `PROVIDER_PUSH` |
+| | `estim` | `PROVIDER_ESTIM` |
+
+### 编解码流程
 
 ```mermaid
 flowchart LR
     subgraph Encode["编码 (上传)"]
         Original["原始 JS 对象"]
-        Compress["compressData()"]
-        CborEncode["cbor-x encode()"]
+        Convert["JS_TO_PROTO 转换"]
+        Create["create(Schema, data)"]
+        ToBinary["toBinary(Schema, msg)"]
         Binary["Uint8Array"]
-        Original --> Compress --> CborEncode --> Binary
+        Original --> Convert --> Create --> ToBinary --> Binary
     end
 
     subgraph Decode["解码 (下载)"]
         BinaryIn["Uint8Array"]
-        CborDecode["cbor-x decode()"]
-        Decompress["decompressData()"]
+        FromBinary["fromBinary(Schema, buffer)"]
+        Reconvert["PROTO_TO_JS 转换"]
         Result["原始 JS 对象"]
-        BinaryIn --> CborDecode --> Decompress --> Result
+        BinaryIn --> FromBinary --> Reconvert --> Result
     end
 ```
 
-压缩过程 (`compressData`) 将字符串键替换为数字键、字符串枚举替换为数字；解压过程 (`decompressData`) 执行反向操作。`share_config` 类型不做压缩，直接作为原始对象传输。
+编码时，JS 对象先经过 `JS_TO_PROTO` 转换（枚举值映射、字段名适配），然后通过生成的 `create()` 构造 Proto 消息实例，最后用 `toBinary()` 序列化为 `Uint8Array`。解码时执行反向操作：`fromBinary()` 反序列化，再经 `PROTO_TO_JS` 转换还原为应用层 JS 对象。
+
+### 数据类型常量
+
+`shared/proto/index.js` 导出 `DATA_TYPES` 常量，统一管理所有数据类型标识：
+
+```javascript
+const DATA_TYPES = {
+  FOCUS_RECORDS:  'focus_records',
+  FOCUS_SETTINGS: 'focus_settings',
+  PLAYLISTS:      'playlists',
+  USER_SETTINGS:  'user_settings',
+  SHARE_CONFIG:   'share_config',
+  HOOK_SETTINGS:  'hook_settings',
+}
+```
+
+### 公共编解码 API
+
+`shared/proto/index.js` 提供以下公共函数，前后端共享使用：
+
+| 函数 | 说明 |
+|------|------|
+| `encodeData(dataType, jsObject)` | 将 JS 对象编码为 Protobuf 二进制 (`Uint8Array`) |
+| `decodeData(dataType, buffer)` | 将 Protobuf 二进制解码为 JS 对象 |
+| `encodeSyncRequest(dataType, data, version)` | 构造并编码 `SyncRequest` 信封 |
+| `decodeSyncRequest(buffer, dataType)` | 解码 `SyncRequest` 信封，返回 `{ version, data }` |
+| `encodeSyncResponse(responseObj, dataType)` | 构造并编码 `SyncResponse` 信封 |
+| `decodeSyncResponse(buffer, dataType)` | 解码 `SyncResponse` 信封为 JS 对象 |
+
+### 客户端编解码封装
+
+`protobufClient.js` 在公共 API 之上封装了 HTTP 相关逻辑：
+
+| 导出 | 说明 |
+|------|------|
+| `PROTOBUF_CONTENT_TYPE` | `'application/x-protobuf'` |
+| `encodeToProtobuf(dataType, data)` | 编码数据为 `Uint8Array` |
+| `decodeFromProtobuf(dataType, buffer)` | 解码 `Uint8Array` 为 JS 对象 |
+| `createProtobufRequestInit(dataType, body)` | 生成包含正确 `Content-Type` 和编码后 body 的请求配置 |
+| `parseProtobufResponse(response, dataType)` | 从 `Response` 对象中读取并解码 Protobuf 数据 |
 
 ### 协议版本
 
-CBOR 协议通过 `X-Sync-Protocol-Version` 和 `X-Cbor-Protocol-Version` 响应头传递版本号。客户端在同步前检查版本兼容性，不兼容时禁用同步并提示用户更新。
+Protobuf 协议版本通过 `PROTOBUF_PROTOCOL_VERSION` 常量（当前值为 `1`）管理，定义在 `shared/proto/index.js` 中，前后端共享。版本号会包含在 `SyncRequest` 信封的 `version` 字段中，服务端据此判断客户端兼容性。
 
-编解码代码位于 `shared/cbor/` 目录，前后端共享：
+### 共享代码结构
+
+编解码代码位于 `shared/proto/` 目录，前后端共享：
 
 | 文件 | 说明 |
 |------|------|
-| `shared/cbor/mappings.js` | 键/枚举映射表及其反向映射 |
-| `shared/cbor/encoder.js` | 压缩函数 (compressData) |
-| `shared/cbor/decoder.js` | 解压函数 (decompressData) |
+| `shared/proto/studymiku.proto` | Proto3 消息定义（所有数据类型的 schema） |
+| `shared/proto/gen/studymiku_pb.js` | 自动生成的 JS 绑定（由构建工具生成） |
+| `shared/proto/index.js` | 编解码 API、枚举映射、`DATA_TYPES`、`PROTOBUF_PROTOCOL_VERSION` |
+
+### 服务端存储
+
+`user_data` 表的 `data` 列存储 Protobuf 二进制数据，`dataFormat` 列默认值为 `'protobuf'`。
 
 ---
 
@@ -384,20 +465,18 @@ flowchart TB
 
 所有端点需要 Bearer Token 认证，速率限制 30 次/分钟。
 
+`:type` 支持以下值：`focus_records`、`focus_settings`、`playlists`、`user_settings`、`share_config`、`hook_settings`。
+
 ### GET /api/data/:type
 
 下载指定类型的用户数据。
 
-**响应**:
-```json
-{
-  "type": "focus_records",
-  "data": [...],
-  "version": 3
-}
-```
+**请求头**:
+- `Accept: application/x-protobuf`
 
-支持 CBOR 响应：通过 `Accept: application/cbor` 请求头。
+**响应**: `Content-Type: application/x-protobuf`
+
+响应体为 Protobuf 编码的 `SyncResponse` 信封，包含 `type`、`data`、`version` 字段。
 
 ### GET /api/data/:type/version
 
@@ -413,33 +492,20 @@ flowchart TB
 
 ### PUT /api/data/:type
 
-上传/更新数据。支持 JSON 和 CBOR 请求体。
+上传/更新数据。
 
-**请求体**:
-```json
-{
-  "data": {...},
-  "version": 3
-}
-```
+**请求头**:
+- `Content-Type: application/x-protobuf`
 
-**成功响应**:
-```json
-{
-  "success": true,
-  "version": 4
-}
-```
+**请求体**: Protobuf 编码的 `SyncRequest` 信封，包含 `data` 和 `version` 字段。
 
-**冲突响应** (409):
-```json
-{
-  "error": "Version conflict",
-  "conflict": true,
-  "serverData": {...},
-  "serverVersion": 4
-}
-```
+**成功响应** (`application/x-protobuf`):
+
+Protobuf 编码的 `SyncResponse`，`success = true`，包含新的 `version`。
+
+**冲突响应** (409, `application/x-protobuf`):
+
+Protobuf 编码的 `SyncResponse`，`conflict = true`，包含 `serverData` 和 `serverVersion`。
 
 请求体大小限制 3 MB。
 
@@ -505,7 +571,6 @@ flowchart TB
 | `isSyncing` | Boolean | 是否正在同步 |
 | `lastSyncTime` | Number | 最后同步时间戳 |
 | `serverVersion` | Number | 服务端版本号 |
-| `protocolMismatch` | Boolean | 协议版本不兼容 |
 
 **Computed**:
 
@@ -517,7 +582,6 @@ flowchart TB
 
 | 方法 | 说明 |
 |------|------|
-| `checkProtocol()` | 检查服务端协议版本兼容性 |
 | `sync()` | 执行完整同步周期 |
 | `queueChange(action, record)` | 加入变更队列 (add/update/delete) |
 | `processQueue()` | 处理变更队列 |

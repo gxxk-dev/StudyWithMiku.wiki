@@ -15,6 +15,7 @@ StudyWithMiku/
 │   │   ├── settings/           # 设置相关组件
 │   │   │   └── tabs/           # 设置面板选项卡
 │   │   │       ├── stats/      # 统计相关组件
+│   │   │       ├── hooks/      # 钩子系统设置组件
 │   │   │       └── account/    # 账号相关组件
 │   │   │           ├── AccountLoginPanel.vue
 │   │   │           ├── AccountProfilePanel.vue
@@ -33,7 +34,16 @@ StudyWithMiku/
 │   │   │   ├── useSession.js   # 状态机管理
 │   │   │   ├── useRecords.js   # 记录管理
 │   │   │   ├── useStats.js     # 统计计算
-│   │   │   └── useSyncEngine.js # 专注记录同步引擎
+│   │   │   ├── useSyncEngine.js # 专注记录同步引擎
+│   │   │   └── eventBus.js     # 专注事件总线
+│   │   │
+│   │   ├── hooks/              # 钩子系统
+│   │   │   ├── constants.js    # 枚举和存储键
+│   │   │   ├── hookEngine.js   # 匹配与分发
+│   │   │   ├── providerRegistry.js # Provider 注册表
+│   │   │   ├── useHooks.js     # 主 composable
+│   │   │   ├── presets.js      # 默认钩子和预设
+│   │   │   └── providers/      # Provider 实现（4 个）
 │   │   │
 │   │   ├── useFocus.js         # 番茄钟统一入口（外观模式）
 │   │   ├── usePlayer.js        # 播放器状态管理
@@ -81,7 +91,7 @@ StudyWithMiku/
 │   │   ├── cache.js            # 缓存工具
 │   │   ├── exportUtils.js      # 导出工具
 │   │   ├── authStorage.js      # Token/认证信息存储
-│   │   ├── cborClient.js       # CBOR 编解码客户端
+│   │   ├── protobufClient.js   # Protobuf 编解码客户端
 │   │   ├── syncConflictResolver.js # 同步冲突解决
 │   │   └── webauthnHelper.js   # WebAuthn 浏览器 API 封装
 │   │
@@ -93,11 +103,10 @@ StudyWithMiku/
 │   └── main.js                 # 应用入口
 │
 ├── shared/                     # 前后端共享代码
-│   └── cbor/                   # CBOR 编解码（共享）
-│       ├── index.js            # 统一导出
-│       ├── mappings.js         # 键/枚举映射表
-│       ├── encoder.js          # 压缩编码
-│       └── decoder.js          # 解压解码
+│   └── proto/                  # Protobuf 编解码（前后端共享）
+│       ├── studymiku.proto     # Proto3 消息定义
+│       ├── gen/studymiku_pb.js # 自动生成的 JS 绑定
+│       └── index.js            # 编解码 API、枚举映射
 │
 ├── workers/                    # Cloudflare Workers 后端
 │   ├── index.js                # Worker 入口（Hono 应用）
@@ -105,9 +114,10 @@ StudyWithMiku/
 │   ├── auth-challenge.js       # Durable Object: WebAuthn 挑战
 │   ├── rate-limiter.js         # Durable Object: 速率限制
 │   ├── online-counter.js       # Durable Object: 在线计数
+│   ├── focus-notifier.js       # Durable Object: 番茄钟推送通知
 │   ├── db/                     # 数据库
 │   │   ├── index.js            # Drizzle 客户端工厂
-│   │   └── schema.js           # 表定义（5 张表）
+│   │   └── schema.js           # 表定义（6 张表）
 │   ├── middleware/             # 中间件（5 个）
 │   │   ├── envDefaults.js
 │   │   ├── securityHeaders.js
@@ -117,15 +127,16 @@ StudyWithMiku/
 │   ├── routes/                 # 路由
 │   │   ├── auth/               # 认证路由组（7 个文件）
 │   │   ├── oauth.js            # OAuth 路由
-│   │   └── data.js             # 数据同步路由
-│   ├── services/               # 业务逻辑（9 个服务）
+│   │   ├── data.js             # 数据同步路由
+│   │   └── push.js             # Web Push 推送路由
+│   ├── services/               # 业务逻辑（9+1 个服务）
 │   ├── schemas/                # Zod 验证模式
 │   │   └── auth.js
 │   └── utils/                  # 工具函数
 │       ├── authHelpers.js
 │       ├── cookie.js
 │       ├── avatar.js
-│       └── cborServer.js
+│       └── protobufServer.js   # Protobuf 编解码封装
 │
 ├── migrations/                 # D1 数据库迁移
 │   ├── 0000_strong_lily_hollister.sql
@@ -182,7 +193,14 @@ flowchart TB
         subgraph SyncLayer["Sync Layer"]
             useDataSync["useDataSync"]
             useSyncEngine["useSyncEngine"]
-            cborClient["cborClient"]
+            protobufClient["protobufClient"]
+        end
+
+        subgraph HooksLayer["Hooks Layer"]
+            useHooks["useHooks (Singleton)"]
+            hookEngine["hookEngine"]
+            providerRegistry["providerRegistry"]
+            focusEventBus["focusEventBus"]
         end
     end
 
@@ -201,10 +219,14 @@ flowchart TB
     AccountPanels --> AuthLayer
     AccountPanels --> SyncLayer
     useSyncEngine --> useDataSync
-    useDataSync --> cborClient
+    useDataSync --> protobufClient
+    useFocus --> focusEventBus
+    focusEventBus --> useHooks
+    useHooks --> hookEngine
+    hookEngine --> providerRegistry
     ComposablesLayer --> ServicesLayer
     AuthLayer -->|"HTTPS"| D1Cloud
-    SyncLayer -->|"CBOR / JSON"| D1Cloud
+    SyncLayer -->|"Protobuf"| D1Cloud
 ```
 
 ### 前后端数据流
@@ -231,6 +253,7 @@ flowchart LR
             OnlineCounter["OnlineCounter"]
             AuthChallenge["AuthChallenge"]
             RateLimiter["RateLimiter"]
+            FocusNotifier["FocusNotifier"]
         end
 
         subgraph D1DB["D1 Database"]
@@ -239,6 +262,7 @@ flowchart LR
             OAuthAccounts["oauth_accounts"]
             UserData["user_data"]
             TokenBlacklist["token_blacklist"]
+            PushSubscriptions["push_subscriptions"]
         end
 
         MiddlewareStack --> HonoRouter
@@ -589,3 +613,64 @@ const result = schema.safeParse(data)
 ```
 
 新增数据类型只需在 Schema 映射表中添加条目，路由代码无需修改。
+
+---
+
+### 8. 事件总线模式（Event Bus Pattern）
+
+**应用场景**：专注系统与钩子系统的解耦
+
+**问题**：番茄钟状态机的状态转换需要通知外部系统（通知、提示音、推送、电刺激），但不应直接依赖这些系统。
+
+**解决方案**：focusEventBus 作为轻量级 pub/sub 中间层。
+
+```javascript
+// src/composables/focus/eventBus.js
+export const focusEventBus = {
+  on(event, callback) { /* 订阅 */ },
+  emit(event, payload) { /* 发布 */ },
+  clear(event) { /* 清理 */ }
+}
+
+// 发布方 (useSession)
+focusEventBus.emit('transition', { action: 'complete', mode: 'focus' })
+
+// 订阅方 (useHooks)
+focusEventBus.on('transition', (payload) => {
+  handleFocusEvent(payload.action, payload)
+})
+```
+
+**优势**：
+- 发布方和订阅方完全解耦，钩子系统可独立加载/卸载
+
+---
+
+### 9. Provider Registry 模式（Provider Registry Pattern）
+
+**应用场景**：钩子系统的 Action Provider 管理
+
+**问题**：钩子系统需支持多种通知方式（通知、提示音、推送、电刺激），每种方式有不同的实现和可用性条件。
+
+**解决方案**：providerRegistry 作为 Map 单例，统一管理 Provider 的注册、查找和生命周期。
+
+```javascript
+// Provider 接口
+const provider = {
+  id: 'notification',
+  init() { /* 初始化 */ },
+  isAvailable() { return 'Notification' in window },
+  execute(hook, context) { /* 执行 */ },
+  destroy() { /* 清理 */ }
+}
+
+// 注册
+providerRegistry.register(provider)
+
+// 使用
+const p = providerRegistry.get(hook.provider)
+if (p?.isAvailable?.()) p.execute(hook, context)
+```
+
+**优势**：
+- 新增 Provider 只需实现接口并注册，核心调度逻辑无需修改。estim provider 按需延迟加载。

@@ -30,12 +30,14 @@ flowchart TB
             OAuthRoutes["/oauth/*"]
             DataRoutes["/api/data/*"]
             CountRoutes["/count, /ws"]
+            PushRoutes["/api/push/*"]
         end
 
         subgraph DurableObjects["Durable Objects"]
             OnlineCounter["OnlineCounter"]
             AuthChallenge["AuthChallenge"]
             RateLimiter["RateLimiter"]
+            FocusNotifier["FocusNotifier"]
         end
 
         subgraph Database["D1 Database"]
@@ -44,6 +46,7 @@ flowchart TB
             OAuthAccounts["oauth_accounts"]
             TokenBlacklist["token_blacklist"]
             UserData["user_data"]
+            PushSubscriptions["push_subscriptions"]
         end
     end
 
@@ -73,10 +76,11 @@ workers/
 ├── auth-challenge.js           # Durable Object: WebAuthn 挑战存储
 ├── rate-limiter.js             # Durable Object: 分布式速率限制
 ├── online-counter.js           # Durable Object: WebSocket 在线计数
+├── focus-notifier.js           # Durable Object: 番茄钟推送通知
 │
 ├── db/
 │   ├── index.js                # Drizzle ORM 客户端工厂
-│   └── schema.js               # 数据库表定义（5 张表）
+│   └── schema.js               # 数据库表定义（6 张表）
 │
 ├── middleware/
 │   ├── envDefaults.js          # 环境变量自动检测
@@ -95,7 +99,8 @@ workers/
 │   │   ├── devices.js          # 设备管理与账号合并
 │   │   └── methods.js          # 认证方法列表
 │   ├── oauth.js                # OAuth 流程（4 个提供商）
-│   └── data.js                 # 用户数据同步端点
+│   ├── data.js                 # 用户数据同步端点
+│   └── push.js                 # Web Push 推送路由
 │
 ├── services/
 │   ├── user.js                 # 用户 CRUD
@@ -106,7 +111,8 @@ workers/
 │   ├── oauthAccount.js         # OAuth 账号 CRUD
 │   ├── userData.js             # 用户数据存储与同步
 │   ├── merge.js                # 账号合并逻辑
-│   └── counter.js              # 在线计数 DO 访问器
+│   ├── counter.js              # 在线计数 DO 访问器
+│   └── push.js                 # Web Push 推送服务
 │
 ├── schemas/
 │   └── auth.js                 # Zod 验证模式
@@ -115,7 +121,7 @@ workers/
     ├── authHelpers.js          # 认证辅助函数
     ├── cookie.js               # Refresh Token Cookie 工具
     ├── avatar.js               # 头像 URL 构建
-    └── cborServer.js           # CBOR 编解码封装
+    └── protobufServer.js       # Protobuf 编解码封装
 ```
 
 ---
@@ -171,7 +177,7 @@ app.onError((err, c) => {
 })
 
 export default app
-export { OnlineCounter, AuthChallenge, RateLimiter }
+export { OnlineCounter, AuthChallenge, RateLimiter, FocusNotifier }
 ```
 
 ---
@@ -288,19 +294,34 @@ Permissions-Policy: geolocation=(), microphone=(), camera=()
 }
 ```
 
+### FocusNotifier
+
+**文件**: `workers/focus-notifier.js`
+
+**职责**: 服务端番茄钟状态机，当客户端关闭后通过 Durable Object Alarm 定时触发推送通知。
+
+**工作机制**:
+- 客户端通过 Push 路由 schedule 请求
+- DO 内部维护 running/paused/idle 状态和 alarm
+- alarm 触发时发送 Web Push 通知
+- 支持自动切换到下一阶段（autoStartBreaks/autoStartFocus）
+
+**API**: `/schedule`, `/pause`, `/resume`, `/cancel`, `/update-settings`, `/state`
+
 ---
 
 ## D1 数据库
 
 ### Schema 概览
 
-使用 **Drizzle ORM** 定义 5 张表，通过 `drizzle-kit` 管理迁移。
+使用 **Drizzle ORM** 定义 6 张表，通过 `drizzle-kit` 管理迁移。
 
 ```mermaid
 erDiagram
     users ||--o{ credentials : "1:N"
     users ||--o{ oauth_accounts : "1:N"
     users ||--o{ user_data : "1:N"
+    users ||--o{ push_subscriptions : "1:N"
 
     users {
         text id PK
@@ -345,6 +366,16 @@ erDiagram
         blob data
         text dataFormat
         integer version
+    }
+
+    push_subscriptions {
+        text id PK
+        text userId FK
+        text endpoint
+        text p256dh
+        text auth
+        integer createdAt
+        text userAgent
     }
 ```
 
@@ -411,11 +442,26 @@ Token 黑名单通过概率性清理保持精简：每次登录有 10% 概率触
 |----|------|------|
 | userId | text PK | 关联用户 |
 | dataType | text PK | 数据类型 |
-| data | blob | CBOR 编码的数据 |
-| dataFormat | text | 格式标识 ('cbor' / 'json') |
+| data | blob | Protobuf 编码的二进制数据 |
+| dataFormat | text | 格式标识 ('protobuf') |
 | version | integer | 乐观并发版本号 |
 
 **复合主键**: (userId, dataType)
+
+#### push_subscriptions — 推送订阅表
+
+| 列 | 类型 | 说明 |
+|----|------|------|
+| id | text PK | 订阅 ID |
+| userId | text FK | 关联用户，级联删除 |
+| endpoint | text | 推送服务端点 URL |
+| p256dh | text | 客户端公钥 |
+| auth | text | 认证密钥 |
+| createdAt | integer | 创建时间戳 |
+| userAgent | text | 用户代理字符串 |
+
+**索引**: `idx_push_subs_user_id` (userId)
+**唯一索引**: `idx_push_subs_endpoint` (endpoint)
 
 ### Drizzle ORM 用法
 
@@ -444,6 +490,8 @@ const user = await db.select().from(users).where(eq(users.id, userId))
 | idx_oauth_accounts_user_id | oauth_accounts | userId | 查询用户的 OAuth 关联 |
 | idx_oauth_accounts_provider | oauth_accounts | provider, providerId | OAuth 登录时查找关联（唯一） |
 | idx_token_blacklist_expires | token_blacklist | expiresAt | 清理过期黑名单条目 |
+| idx_push_subs_user_id | push_subscriptions | userId | 查询用户的推送订阅 |
+| idx_push_subs_endpoint | push_subscriptions | endpoint | 按端点查找订阅（唯一） |
 
 ---
 
@@ -476,6 +524,7 @@ custom_domain = true
 | `ONLINE_COUNTER` | Durable Object | 在线计数服务 |
 | `AUTH_CHALLENGE` | Durable Object | WebAuthn 挑战存储 |
 | `RATE_LIMITER` | Durable Object | 速率限制 |
+| `FOCUS_NOTIFIER` | Durable Object | 番茄钟推送通知 |
 
 ### 环境变量
 
@@ -494,6 +543,9 @@ custom_domain = true
 | `MICROSOFT_CLIENT_SECRET` | Microsoft OAuth | 否（Secret） |
 | `LINUXDO_CLIENT_ID` | LINUX DO OAuth | 否（Secret） |
 | `LINUXDO_CLIENT_SECRET` | LINUX DO OAuth | 否（Secret） |
+| `VAPID_PUBLIC_KEY` | VAPID 推送公钥 | 否（Secret） |
+| `VAPID_PRIVATE_JWK` | VAPID 推送私钥 (JWK) | 否（Secret） |
+| `VAPID_SUBJECT` | VAPID 主体 (mailto:) | 否 |
 
 ---
 
@@ -565,6 +617,20 @@ custom_domain = true
 | PUT | `/api/data/:type` | Bearer | 上传/更新数据（支持冲突检测） |
 | DELETE | `/api/data/:type` | Bearer | 删除指定类型数据 |
 
-其中 `:type` 为以下值之一：`focus_records`, `focus_settings`, `playlists`, `user_settings`, `share_config`。
+其中 `:type` 为以下值之一：`focus_records`, `focus_settings`, `playlists`, `user_settings`, `share_config`, `hook_settings`。
 
-详细的认证流程参见 [[Authentication-System]]，数据同步协议参见 [[Cloud-Sync]]。
+### Push 推送
+
+| 方法 | 路径 | 认证 | 说明 |
+|------|------|------|------|
+| GET | `/api/push/vapid-key` | 无 | 获取 VAPID 公钥 |
+| POST | `/api/push/subscribe` | Bearer | 注册推送订阅 |
+| DELETE | `/api/push/subscribe` | Bearer | 删除推送订阅 |
+| POST | `/api/push/session/schedule` | Bearer | 注册定时推送 |
+| POST | `/api/push/session/pause` | Bearer | 暂停推送定时器 |
+| POST | `/api/push/session/resume` | Bearer | 恢复推送定时器 |
+| POST | `/api/push/session/cancel` | Bearer | 取消推送定时器 |
+| GET | `/api/push/session/state` | Bearer | 获取推送定时器状态 |
+| POST | `/api/push/session/update-settings` | Bearer | 更新推送定时器设置 |
+
+详细的认证流程参见 [[Authentication-System]]，数据同步协议参见 [[Cloud-Sync]]，Hook 系统参见 [[Hook-System]]。

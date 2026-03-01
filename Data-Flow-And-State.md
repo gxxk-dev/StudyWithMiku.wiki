@@ -34,6 +34,14 @@ flowchart TB
             useStats["useStats"]
         end
 
+        subgraph HooksSubModules["Hooks 子模块"]
+            useHooks["useHooks"]
+            hookEngine["hookEngine"]
+            providerRegistry["providerRegistry"]
+        end
+
+        focusEventBus["focusEventBus"]
+
         subgraph AuthSync["Auth / Sync"]
             useAuth["useAuth"]
             useDataSync["useDataSync"]
@@ -76,6 +84,10 @@ flowchart TB
     AccountPanels --> AuthSync
 
     useFocus --> FocusSubModules
+    useFocus --> focusEventBus
+    focusEventBus --> useHooks
+    useHooks --> hookEngine
+    hookEngine --> providerRegistry
     usePlayer --> PlayerAdapter
     useMusic --> MetingService
 
@@ -402,6 +414,11 @@ export const STORAGE_KEYS = {
 
   // 同步
   SYNC_VERSION_PREFIX: 'swm_sync_version', // + _{dataType}
+
+  // 钩子系统
+  HOOKS: 'swm_hooks',
+  ESTIM_UNLOCKED: 'swm_coyote_unlocked',
+  PUSH_SUBSCRIBED: 'swm_push_subscribed',
 
   // 数据迁移
   DATA_VERSION: 'swm_data_version'
@@ -936,12 +953,12 @@ export const useXxx = () => {
 flowchart LR
     LocalChange["本地数据变更"]
     Queue["加入离线队列"]
-    Compress["CBOR 压缩编码"]
+    Encode["Protobuf 编码"]
     Upload["PUT /api/data/:type"]
     Validate["服务端验证"]
     Store["存储到 D1"]
 
-    LocalChange --> Queue --> Compress --> Upload --> Validate --> Store
+    LocalChange --> Queue --> Encode --> Upload --> Validate --> Store
 ```
 
 ### 下载数据流
@@ -950,7 +967,7 @@ flowchart LR
 flowchart LR
     Request["GET /api/data/:type"]
     Fetch["从 D1 读取"]
-    Decode["CBOR 解码解压"]
+    Decode["Protobuf 解码"]
     Merge["与本地数据合并"]
     Save["写入 localStorage"]
 

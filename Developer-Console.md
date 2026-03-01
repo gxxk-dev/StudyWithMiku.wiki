@@ -278,6 +278,7 @@ swm_dev.getColorMode()
 | `auth` | `swm_dev.auth` | 认证状态和操作 |
 | `sync` | `swm_dev.sync` | 云端数据同步 |
 | `authStorage` | `swm_dev.authStorage` | Token/认证信息存储工具 |
+| `hooks` | `swm_dev.hooks` | 钩子系统（Hook CRUD、Provider 管理） |
 
 ---
 
@@ -467,4 +468,91 @@ if (expiresAt) {
 
 // 紧急清除所有认证数据
 swm_dev.authStorage.clearAllAuthData()
+```
+
+---
+
+## hooks 模块
+
+`swm_dev.hooks` 暴露 `useHooks()` composable 的完整实例，用于调试钩子系统。
+
+### 响应式引用 (Refs)
+
+```javascript
+swm_dev.hooks.hooks                   // Ref<Array> 所有钩子列表
+```
+
+### 方法
+
+```javascript
+// CRUD 操作
+swm_dev.hooks.addHook({
+  name: '测试钩子',
+  provider: 'notification',
+  trigger: 'focus_completed',
+  action: { title: '测试', body: '测试通知' }
+})  // → 返回新钩子 ID
+
+swm_dev.hooks.updateHook('hookId', { enabled: false })
+swm_dev.hooks.removeHook('hookId')  // built-in 不可删除
+swm_dev.hooks.clearCustomHooks()     // 清除所有非 built-in 钩子
+
+// 预设
+swm_dev.hooks.applyPreset(preset)
+
+// 查询
+swm_dev.hooks.getHooksByProvider('notification')
+swm_dev.hooks.getHooksByProvider('estim')
+
+// 云同步
+swm_dev.hooks.getHooksData()          // 获取用于云同步的数据
+swm_dev.hooks.loadFromCloud(data)     // 从云端加载
+```
+
+### Estim 解锁
+
+电刺激 Provider 默认不可用，需要解锁：
+
+```javascript
+// 解锁 estim provider
+localStorage.setItem('swm_coyote_unlocked', 'true')
+// 然后刷新页面，estim provider 会自动注册
+```
+
+### Provider Registry
+
+```javascript
+// 查看已注册的 providers
+swm_dev.hooks.providerRegistry.getAll()
+
+// 检查某个 provider 是否已注册
+swm_dev.hooks.providerRegistry.has('estim')  // false（默认未解锁）
+swm_dev.hooks.providerRegistry.has('notification')  // true
+```
+
+### 使用示例
+
+```javascript
+// 查看所有钩子
+swm_dev.hooks.hooks.value.forEach(h =>
+  console.log(h.name, h.provider, h.trigger, h.enabled ? '✓' : '✗')
+)
+
+// 添加一个测试通知钩子
+const id = swm_dev.hooks.addHook({
+  name: '专注开始通知',
+  provider: 'notification',
+  trigger: 'focus_start',
+  action: { title: '开始专注', body: '加油！' }
+})
+
+// 临时禁用某个钩子
+swm_dev.hooks.updateHook(id, { enabled: false })
+
+// 查看通知类型的钩子
+swm_dev.hooks.getHooksByProvider('notification')
+
+// 查看已注册的 provider 列表
+swm_dev.hooks.providerRegistry.getAll().map(p => p.id)
+// → ['notification', 'sound', 'push']（未解锁 estim）
 ```

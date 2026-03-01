@@ -23,6 +23,10 @@ flowchart TB
     useFocus --> useStats
 
     useSession -->|"使用 useTimer 进行计时"| useTimer
+
+    focusEventBus["focusEventBus<br/>事件总线"]
+    useSession -->|"emit transition/tick"| focusEventBus
+    focusEventBus -->|"→ Hook 系统"| HookSystem["[[Hook-System]]"]
 ```
 
 ### 模块职责
@@ -35,6 +39,7 @@ flowchart TB
 | **useRecords** | `src/composables/focus/useRecords.js` | 记录 CRUD、查询 |
 | **useStats** | `src/composables/focus/useStats.js` | 统计计算、热力图 |
 | **constants** | `src/composables/focus/constants.js` | 常量定义 |
+| **eventBus** | `src/composables/focus/eventBus.js` | 专注事件总线，解耦状态机与外部系统 |
 
 ---
 
@@ -73,8 +78,6 @@ export const DEFAULT_SETTINGS = {
   longBreakInterval: 4,        // 每 4 次专注后长休息
   autoStartBreaks: false,      // 自动开始休息
   autoStartFocus: false,       // 自动开始专注
-  notificationEnabled: true,   // 启用通知
-  notificationSound: true      // 通知声音
 }
 
 // localStorage 键名
@@ -84,6 +87,67 @@ export const FOCUS_STORAGE_KEYS = {
   CURRENT: 'swm_focus_current'
 }
 ```
+
+> **注意**：`notificationEnabled` 和 `notificationSound` 字段已迁移到 [[Hook-System]]。在 Protobuf 定义中，`FocusSettings` 的字段号 7 和 8 被标记为 `reserved`，确保向后兼容。通知和提示音现在由钩子系统的 Provider 统一管理。
+
+---
+
+## focusEventBus — 专注事件总线
+
+`focusEventBus` 是一个轻量级 pub/sub 事件总线，负责将番茄钟状态机的事件广播给外部系统（主要是 [[Hook-System|钩子系统]]），实现关注点分离。
+
+### 实现
+
+```javascript
+// src/composables/focus/eventBus.js
+const listeners = new Map()
+
+export const focusEventBus = {
+  on(event, callback) {
+    if (!listeners.has(event)) listeners.set(event, new Set())
+    listeners.get(event).add(callback)
+    return () => listeners.get(event)?.delete(callback)
+  },
+
+  emit(event, payload) {
+    listeners.get(event)?.forEach((cb) => {
+      try { cb(payload) } catch (e) { console.error('[FocusEventBus]', e) }
+    })
+  },
+
+  clear(event) {
+    if (event) listeners.delete(event)
+    else listeners.clear()
+  }
+}
+```
+
+### 事件类型
+
+| 事件 | 触发时机 | Payload |
+|------|---------|---------|
+| `transition` | 状态转换（开始、暂停、恢复、完成、取消、跳过） | `{ action, mode, completionType, elapsed, duration }` |
+| `tick` | 计时器每秒 tick | `{ action: 'tick', mode, elapsed, duration }` |
+
+### 与钩子系统的集成
+
+```mermaid
+flowchart LR
+    useSession["useSession<br/>状态机"]
+    eventBus["focusEventBus"]
+    useHooks["useHooks"]
+    hookEngine["hookEngine"]
+    providers["Providers"]
+
+    useSession -->|"emit('transition')"| eventBus
+    useSession -->|"emit('tick')"| eventBus
+    eventBus -->|"on('transition')"| useHooks
+    eventBus -->|"on('tick')"| useHooks
+    useHooks --> hookEngine
+    hookEngine --> providers
+```
+
+`useHooks` 在初始化时订阅事件总线，将事件转换为 HookTrigger 后交由 hookEngine 匹配和分发。详见 [[Hook-System]]。
 
 ---
 
